@@ -37,6 +37,12 @@ public class AppPreferences
     public string Theme { get; set; } = "System";
 
     /// <summary>
+    /// How many seconds to wait for an image generation before showing the
+    /// timeout dialog. 0 means no timeout (wait indefinitely). Default is 20.
+    /// </summary>
+    public int GenerationTimeoutSeconds { get; set; } = 20;
+
+    /// <summary>
     /// Running average cost per generation, keyed by
     /// "model|param1=value1|param2=value2…" (params sorted alphabetically).
     /// Updated after each successful generation; used for tooltip estimates.

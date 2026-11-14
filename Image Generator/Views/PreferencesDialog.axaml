@@ -98,6 +98,18 @@
                         <TextBox Text="{Binding CustomVisionModel}" />
                     </StackPanel>
                 </StackPanel>
+
+                <Separator />
+
+                <!-- Generation Timeout -->
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Generation Timeout:" FontWeight="SemiBold" />
+                    <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                        <TextBox Grid.Column="0" Text="{Binding GenerationTimeoutSeconds}" />
+                        <TextBlock Grid.Column="1" Text="seconds" Margin="4,0,0,0" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock Text="0 means no timeout (wait indefinitely)." FontSize="11" Foreground="Gray" />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
 

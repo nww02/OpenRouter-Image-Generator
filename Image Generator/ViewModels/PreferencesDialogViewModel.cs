@@ -51,6 +51,10 @@ public partial class PreferencesDialogViewModel : ViewModelBase
     [ObservableProperty]
     private string _customVisionModel;
 
+    /// <summary>Generation timeout in seconds, stored as string for TextBox binding.</summary>
+    [ObservableProperty]
+    private string _generationTimeoutSeconds = "20";
+
     [ObservableProperty]
     private string _theme;
 
@@ -94,6 +98,7 @@ public partial class PreferencesDialogViewModel : ViewModelBase
         _customGenerationModel = existing.CustomGenerationModel;
         _customVisionModel = existing.CustomVisionModel;
         _theme = existing.Theme;
+        _generationTimeoutSeconds = existing.GenerationTimeoutSeconds.ToString();
 
         foreach (var d in existing.OpenRouterGenerationModelParameters)
             GenerationModelParameters.Add(d);
@@ -141,5 +146,9 @@ public partial class PreferencesDialogViewModel : ViewModelBase
         target.OpenRouterGenerationModelParameters = GenerationModelParameters.ToList();
         target.OpenRouterGenerationModelParametersFor = GenerationModelParametersFor;
         target.Theme = Theme;
+
+        // Parse generation timeout (default to 20 on invalid input, minimum 0)
+        var parsed = int.TryParse(GenerationTimeoutSeconds, out var seconds) ? seconds : 20;
+        target.GenerationTimeoutSeconds = parsed < 0 ? 0 : parsed;
     }
 }

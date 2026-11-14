@@ -26,7 +26,7 @@ left-to-right, top-to-bottom, the way you'd meet them using the program.
 ## 1. Quick start
 
 1. Build and run the app (see the [README](README.md) for setup).
-2. Open **Edit → Preferences** and paste your OpenRouter API key.
+2. Open **Image → Preferences** and paste your OpenRouter API key.
 3. Still in Preferences, click **Browse...** next to *Image Generation Model*
    and pick any model that catches your eye — pricing is shown for each.
 4. Close Preferences, type a prompt into the big text box, and press
@@ -45,7 +45,7 @@ where your image windows live, and a status bar.
 
 ```
 ┌────────────────────────────────────────────────────┐
-│ File  Edit  About                                   │  ← menu bar
+│ Image  About                                       │  ← menu bar
 ├────────────────────────────────────────────────────┤
 │                                                    │
 │              (image windows here)                  │  ← MDI area
@@ -59,10 +59,10 @@ where your image windows live, and a status bar.
 
 | Menu | Item | Shortcut | What it does |
 |---|---|---|---|
-| **File** | Load | `Ctrl+L` | Open a saved PNG (with its prompt metadata) as a new image window |
-| | Quit | `Ctrl+Q` | Exit the app (asks if you have unsaved images) |
-| **Edit** | New Image | `Ctrl+N` | Create a fresh, blank image window |
+| **Image** | New Image | `Ctrl+N` | Create a fresh, blank image window |
+| | Load | `Ctrl+L` | Open a saved PNG (with its prompt metadata) as a new image window |
 | | Preferences... | `Ctrl+,` | Open the Preferences dialog |
+| | Quit | `Ctrl+Q` | Exit the app (asks if you have unsaved images) |
 | **About** | About | | Show the about box |
 
 ![Main image document window — an image on the canvas with history, prompt and controls](https://raw.githubusercontent.com/nww02/OpenRouter-Image-Generator/refs/heads/master/Image%20Generator/Screenshots/Screenshot_20261113_011210.png)
@@ -87,7 +87,7 @@ its own generation, so you can queue up several prompts at once.
 
 ## 3. Setting your API key and models (Preferences)
 
-**Edit → Preferences** (`Ctrl+,`) is where the app is configured. Changes
+**Image → Preferences** (`Ctrl+,`) is where the app is configured. Changes
 take effect when you press **Save**; **Cancel** discards them.
 
 ### API key
@@ -123,6 +123,23 @@ model accepts. This happens automatically; you never see it.
 
 Choose **Dark**, **Light**, or **System** to match your desktop.
 
+### Generation Timeout
+
+A **Generation Timeout** field lets you control how long the app waits for an
+image to be generated before asking what to do:
+
+- Enter a number of seconds (default is **20**).
+- Set it to **0** to wait indefinitely (no timeout).
+
+When the timeout fires, a dialog appears:
+
+- **Keep Waiting** — resets the timer and waits another full timeout period.
+- **Cancel Request** — aborts the generation and returns to the window.
+
+This is useful for slower models that can take several minutes — set the
+timeout high enough for your typical generation, and cancel only when a model
+has genuinely hung.
+
 ---
 
 ## 4. Image windows: generating images
@@ -146,6 +163,17 @@ The vertical bar between the canvas and the prompt area is a **splitter** —
 drag it to give more room to the image or the prompt. The prompt box scrolls
 when the text gets long.
 
+### Canvas context menu
+
+**Right-click** the canvas (the image area) to open a context menu:
+
+| Menu item | What it does |
+|---|---|
+| **Copy Image** | Copies the displayed image to the system clipboard as a bitmap, ready to paste into other apps. Greyed out when no image is loaded. |
+
+Image clipboard support depends on the platform — it works natively on Windows
+and macOS; on Linux it depends on your desktop's clipboard backend.
+
 ### Generating an image
 
 1. Type your prompt in the large text box.
@@ -153,6 +181,14 @@ when the text gets long.
 3. The canvas dims and shows a progress bar while the model works.
 4. The finished image appears in the canvas and in the history panel on the
    left.
+
+If the generation takes longer than the [Generation Timeout](#generation-timeout)
+configured in Preferences, a **"Generation Timed Out"** dialog appears giving
+you two choices:
+
+- **Keep Waiting** — resets the timer and continues waiting.
+- **Cancel Request** — aborts the generation request so you can try again with
+  a different model or prompt.
 
 The window title shows the first 20 characters of the current prompt followed
 by the image size — e.g. `a red panda astron… (1024×1024)`. An image loaded
@@ -387,7 +423,7 @@ marker clears for that image.
 
 ### Loading
 
-**File → Load** (`Ctrl+L`) opens any PNG. If a `.prompt` sidecar sits next to
+**Image → Load** (`Ctrl+L`) opens any PNG. If a `.prompt` sidecar sits next to
 it, the app restores:
 
 - the **prompt**, and
@@ -436,7 +472,7 @@ The strip along the bottom of the main window:
 
 ## 13. Troubleshooting
 
-**"OpenRouter API key is required"** — you haven't set a key. Edit →
+**"OpenRouter API key is required"** — you haven't set a key. Image →
 Preferences → paste your key from openrouter.ai/keys.
 
 **"Model returned text instead of an image" / "no image in response"** — the

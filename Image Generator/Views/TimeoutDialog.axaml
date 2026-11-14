@@ -1,0 +1,19 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Image_Generator.Views.TimeoutDialog"
+        Title="Generation Timed Out"
+        Width="380" Height="160"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        CanResize="False">
+    <StackPanel Margin="20" Spacing="16">
+        <TextBlock x:Name="MessageText"
+                   Text="Generation is still in progress…"
+                   FontSize="14"
+                   TextWrapping="Wrap" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="Keep Waiting" Click="OnKeepWaitingClick" MinWidth="110" />
+            <Button Content="Cancel Request" Click="OnCancelClick" MinWidth="110" />
+        </StackPanel>
+    </StackPanel>
+</Window>

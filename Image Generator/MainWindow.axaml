@@ -13,14 +13,13 @@
     <Panel>
         <Grid RowDefinitions="Auto,*,Auto">
             <Menu Grid.Row="0">
-                <MenuItem Header="_File">
+                <MenuItem Header="_Image">
+                    <MenuItem Header="_New Image" Command="{Binding NewImageCommand}" InputGesture="Ctrl+N" />
                     <MenuItem Header="_Load" Command="{Binding LoadCommand}" InputGesture="Ctrl+L" />
                     <Separator />
-                    <MenuItem Header="_Quit" Command="{Binding QuitCommand}" InputGesture="Ctrl+Q" />
-                </MenuItem>
-                <MenuItem Header="_Edit">
-                    <MenuItem Header="_New Image" Command="{Binding NewImageCommand}" InputGesture="Ctrl+N" />
                     <MenuItem Header="_Preferences..." Command="{Binding PreferencesCommand}" InputGesture="Ctrl+," />
+                    <Separator />
+                    <MenuItem Header="_Quit" Command="{Binding QuitCommand}" InputGesture="Ctrl+Q" />
                 </MenuItem>
                 <MenuItem Header="_About">
                     <MenuItem Header="_About" Command="{Binding AboutCommand}" />

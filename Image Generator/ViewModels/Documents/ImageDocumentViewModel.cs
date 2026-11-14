@@ -315,6 +315,8 @@ public partial class ImageDocumentViewModel : Document
             return;
 
         IsGenerating = true;
+        var cancellationSource = new CancellationTokenSource();
+
         try
         {
             var provider = _providerFactory.CreateProvider(_preferences.SelectedProviderId, _preferences);
@@ -324,16 +326,25 @@ public partial class ImageDocumentViewModel : Document
 
             // Merge this window's chosen model parameters into the request.
             // Null values (unset/"default") are omitted by the provider.
-            // Merge this window's chosen model parameters into the request.
-            // Null values (unset/"default") are omitted by the provider.
             var parameters = ModelParameters
                 .Where(p => p.Value is not null)
                 .ToDictionary(p => p.Descriptor.Name, p => Models.ModelParameters.ToRequestValue(p.Descriptor.Name, p.Value));
 
             var generationModel = GetGenerationModel();
-            var result = await provider.GenerateImageAsync(
-                CurrentPrompt, 0, 0,
-                generationModel, apiKey, CancellationToken.None, parameters);
+
+            // Start the generation task with a cancellable token
+            var generationTask = Task.Run(async () =>
+            {
+                return await provider.GenerateImageAsync(
+                    CurrentPrompt, 0, 0,
+                    generationModel, apiKey, cancellationSource.Token, parameters);
+            });
+
+            // Wait with timeout support
+            var result = await AwaitWithTimeoutAsync(generationTask, cancellationSource);
+            if (result is null)
+                return; // cancelled or timed out — user chose to cancel
+
             var imageBytes = result.ImageData;
 
             // Record the actual output dimensions from the decoded bitmap.
@@ -384,6 +395,11 @@ public partial class ImageDocumentViewModel : Document
             foreach (var item in History)
                 item.IsSelected = item == recordVm;
         }
+        catch (TaskCanceledException)
+        {
+            // Generation was cancelled by the user via the timeout dialog.
+            System.Diagnostics.Debug.WriteLine("[GenerateImageAsync] Cancelled by user");
+        }
         catch (Exception ex)
         {
             var errMsg = ex is ApiException apiEx ? apiEx.ToDisplayString() : $"Generation failed: {ex.Message}";
@@ -394,6 +410,101 @@ public partial class ImageDocumentViewModel : Document
         {
             IsGenerating = false;
         }
+    }
+
+    /// <summary>
+    /// Awaits the generation task, applying the configured timeout. Shows the
+    /// timeout dialog when the timeout fires, allowing the user to keep waiting
+    /// (reset the timer) or cancel the request. Returns the generation result
+    /// or null if the user chose to cancel.
+    /// </summary>
+    private async Task<ImageGenerationResult?> AwaitWithTimeoutAsync(
+        Task<ImageGenerationResult> generationTask, CancellationTokenSource cancellationSource)
+    {
+        var timeoutSeconds = _preferences.GenerationTimeoutSeconds;
+        if (timeoutSeconds <= 0)
+        {
+            // No timeout — wait indefinitely
+            return await generationTask;
+        }
+
+        var timeoutMs = timeoutSeconds * 1000;
+        var pollInterval = 100;
+
+        // Wrap the generation so we can poll its completion.  The worker
+        // writes its final state into shared vars that the polling loop
+        // reads — no synchronisation needed since we're cooperatively
+        // scheduling on the same thread pool.
+        var isDone = false;
+        ImageGenerationResult? generationResult = null;
+        Exception? generationError = null;
+
+        var worker = Task.Run(async () =>
+        {
+            try
+            {
+                generationResult = await generationTask;
+            }
+            catch (TaskCanceledException)
+            {
+                // User cancelled — the flag stays false so the poll loop
+                // exits via the null-return path below.
+            }
+            catch (Exception ex)
+            {
+                generationError = ex;
+            }
+            finally
+            {
+                isDone = true;
+            }
+        });
+
+        var elapsedMs = 0;
+
+        while (true)
+        {
+            await Task.Delay(pollInterval);
+
+            if (isDone)
+            {
+                if (generationError is not null)
+                    throw generationError;
+                return generationResult;
+            }
+
+            elapsedMs += pollInterval;
+            if (elapsedMs >= timeoutMs)
+            {
+                elapsedMs = 0;
+                var keepWaiting = await ShowTimeoutDialogOnUiAsync();
+                if (!keepWaiting)
+                {
+                    cancellationSource.Cancel();
+                    await worker; // let the task settle before returning
+                    return null;
+                }
+                // Keep waiting: timer resets, loop continues.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Shows the "Generation Timed Out" dialog.
+    /// Returns true if the user chose "Keep Waiting", false for "Cancel Request".
+    /// </summary>
+    private async Task<bool> ShowTimeoutDialogOnUiAsync()
+    {
+        if (GetTopLevel() is Window mainWindow)
+        {
+            var dialog = new TimeoutDialog(
+                "The generation is taking longer than expected.\n\n" +
+                "Keep waiting or cancel the request?");
+            return await dialog.ShowDialog<bool>(mainWindow);
+        }
+
+        // Fallback if we can't show the dialog: treat as keep waiting.
+        return true;
     }
 
     [RelayCommand(AllowConcurrentExecutions = true)]

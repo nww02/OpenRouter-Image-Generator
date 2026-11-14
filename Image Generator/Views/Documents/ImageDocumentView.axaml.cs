@@ -93,4 +93,20 @@ public partial class ImageDocumentView : UserControl
         if (DataContext is ImageDocumentViewModel vm)
             await vm.SaveAllRecordsAsync();
     }
+
+    private async void OnCanvasContextMenuClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string action })
+            return;
+        if (DataContext is not ImageDocumentViewModel vm)
+            return;
+
+        switch (action)
+        {
+            case "CopyImage":
+                if (vm.CurrentRecord is { } record)
+                    await vm.CopyImageAsync(record);
+                break;
+        }
+    }
 }

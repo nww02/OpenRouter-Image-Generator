@@ -93,6 +93,11 @@
         <Grid Grid.Row="0" Grid.Column="1" Margin="8,4,8,4"
               x:Name="CanvasHost" MinWidth="100" MinHeight="140">
             <Border Background="Black" CornerRadius="2">
+                <Border.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="Copy Image" Click="OnCanvasContextMenuClick" Tag="CopyImage" IsEnabled="{Binding HasCurrentImage}" />
+                    </ContextMenu>
+                </Border.ContextMenu>
                 <!-- Stretch="Uniform" scales the image proportionally to fit the canvas -->
                 <Image Source="{Binding CurrentImageBitmap}" Stretch="Uniform" />
             </Border>

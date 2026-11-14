@@ -287,6 +287,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 _preferences.OpenRouterGenerationModelParameters = result.OpenRouterGenerationModelParameters;
                 _preferences.OpenRouterGenerationModelParametersFor = result.OpenRouterGenerationModelParametersFor;
                 _preferences.Theme = result.Theme;
+                _preferences.GenerationTimeoutSeconds = result.GenerationTimeoutSeconds;
 
                 // If the generation model changed, the stored parameter schema
                 // belongs to the old model — re-fetch for the new one and

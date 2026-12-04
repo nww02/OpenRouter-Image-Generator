@@ -22,13 +22,13 @@ Want to see it in action? Here's the main image document window (set to 800×600
 
 ## What it does
 
-### 🖼️ Generate images from prompts
+### Generate images from prompts
 A multiple-document interface (MDI): every image opens in its own floating
 window with its own canvas, prompt box, and generation history. Generate ten
 variations of an idea across ten windows if you like — each window works
 independently.
 
-### 🤖 Model selection that's actually automatic
+### Model selection that's actually automatic
 The core annoyance this app solves: **choosing a model and setting parameters
 is automatic and easy.**
 
@@ -44,18 +44,18 @@ is automatic and easy.**
   the ⋯ button — great for trying a different model on one idea without
   changing your setup.
 
-### 🎲 Random prompt generator
+### Random prompt generator
 A fun one: a dialog with themed dropdowns — humour, style, topic, colour, time
 of day, mood. Hit **Randomize** to roll the dice, then **Build Prompt** to have
 an LLM turn the combination into a rich, detailed image prompt. Any topic you
 don't care about can be set to `<skip>` and it's left out entirely. It makes
 generating randomized images a genuinely fun toy.
 
-### 👁️ Image → prompt
+### Image → prompt
 Have an image you love? The app uses vision models to describe it as a fresh
 generation prompt — so you can chase a similar look with any model you like.
 
-### 💾 Images remember how they were made
+### Images remember how they were made
 When you save an image, the app writes a companion `.prompt` file alongside
 the PNG containing:
 
@@ -76,7 +76,8 @@ filename prefix and an output folder, and the whole history is written out),
 **Remove** to discard it, **Copy Prompt**, and **Copy Image** to put the image
 itself on the clipboard.
 
-### 💰 Costs at a glanceThe status bar keeps track of your session: remaining **account balance** on
+### Costs at a glance
+The status bar keeps track of your session: remaining **account balance** on
 the left, **open windows** in the centre, and **total spent this session** on
 the right (image generations, prompt building, and image→prompt analysis all
 count). The session total resets each time the app loads, so you always know
@@ -90,7 +91,7 @@ unknown*; after that, every real cost reported by the API folds into a running
 average (the previous estimate and the latest cost weighted evenly), and the
 averages are remembered between sessions in your local config.
 
-### ✏️ Editing, kept in its place
+### Editing, kept in its place
 
 Generation is the point; editing is deliberately modest. A compact toolbox
 covers the touch-ups generated images usually need — annotation (paintbrush,

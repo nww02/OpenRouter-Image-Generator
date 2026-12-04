@@ -3,6 +3,7 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:vm="using:Image_Generator.ViewModels"
+        xmlns:v="using:Image_Generator.Views"
         mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="700"
         x:Class="Image_Generator.MainWindow"
         x:DataType="vm:MainWindowViewModel"
@@ -10,9 +11,17 @@
         Width="1100" Height="700"
         WindowStartupLocation="CenterScreen">
 
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Ctrl+Z" Command="{Binding UndoCommand}" />
+        <KeyBinding Gesture="Ctrl+Y" Command="{Binding RedoCommand}" />
+        <KeyBinding Gesture="Ctrl+T" Command="{Binding ToggleToolboxCommand}" />
+        <KeyBinding Gesture="Ctrl+N" Command="{Binding NewImageCommand}" />
+        <KeyBinding Gesture="Ctrl+L" Command="{Binding LoadCommand}" />
+    </Window.KeyBindings>
+
     <Panel>
         <Grid RowDefinitions="Auto,*,Auto">
-            <Menu Grid.Row="0">
+            <Menu Grid.Row="0" Background="{DynamicResource ToolPaneBackgroundBrush}">
                 <MenuItem Header="_Image">
                     <MenuItem Header="_New Image" Command="{Binding NewImageCommand}" InputGesture="Ctrl+N" />
                     <MenuItem Header="_Load" Command="{Binding LoadCommand}" InputGesture="Ctrl+L" />
@@ -21,15 +30,41 @@
                     <Separator />
                     <MenuItem Header="_Quit" Command="{Binding QuitCommand}" InputGesture="Ctrl+Q" />
                 </MenuItem>
+                <MenuItem Header="_Edit">
+                    <MenuItem Header="{Binding ToolboxMenuItemHeader}" Command="{Binding ToggleToolboxCommand}" InputGesture="Ctrl+T" />
+                    <Separator />
+                    <MenuItem Header="_Undo" Command="{Binding UndoCommand}" InputGesture="Ctrl+Z" />
+                    <MenuItem Header="_Redo" Command="{Binding RedoCommand}" InputGesture="Ctrl+Y" />
+                </MenuItem>
                 <MenuItem Header="_About">
                     <MenuItem Header="_About" Command="{Binding AboutCommand}" />
                 </MenuItem>
             </Menu>
 
-            <DockControl Grid.Row="1"
-                         x:Name="DockControl"
-                         Factory="{Binding DockFactory}"
-                         Layout="{Binding Layout}" />
+            <!-- Middle row: the MDI dock and the toolbox pane are peers — the
+                 toolbox cannot be covered by MDI windows, and the splitter
+                 resizes it. Both splitter and toolbox collapse when the
+                 toolbox is hidden (Auto columns shrink with IsVisible=false). -->
+            <Grid Grid.Row="1" x:Name="MiddleGrid" ColumnDefinitions="*,6,240">
+                <DockControl Grid.Column="0"
+                             x:Name="DockControl"
+                             Factory="{Binding DockFactory}"
+                             Layout="{Binding Layout}"
+                             Background="{DynamicResource MdiBackgroundBrush}" />
+
+                <GridSplitter Grid.Column="1"
+                              Width="6"
+                              ResizeDirection="Columns"
+                              ResizeBehavior="PreviousAndNext"
+                              Background="{DynamicResource ToolPaneSplitterBrush}"
+                              IsVisible="{Binding IsToolboxVisible}" />
+
+                <Border Grid.Column="2"
+                        ClipToBounds="True"
+                        Background="{DynamicResource ToolPaneBackgroundBrush}">
+                    <v:ToolboxView DataContext="{Binding Toolbox}" />
+                </Border>
+            </Grid>
 
             <!-- Status bar: balance (left), open windows (centre), session spend (right).
                  Spend covers image generations, prompt building and image-to-prompt
@@ -37,7 +72,7 @@
             <Border Grid.Row="2"
                     BorderBrush="Gray" BorderThickness="0,1,0,0"
                     Padding="8,3"
-                    Background="{DynamicResource SystemRegionBrush}">
+                    Background="{DynamicResource ToolPaneBackgroundBrush}">
                 <Grid ColumnDefinitions="Auto,*,Auto">
                     <TextBlock Grid.Column="0"
                                Text="{Binding BalanceText}"

@@ -1,0 +1,16 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Image_Generator.Views.ColorPickerDialog"
+        Title="Pick Colour"
+        Width="340" Height="420"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner">
+
+    <StackPanel Margin="12" Spacing="12">
+        <ColorPicker x:Name="Picker" HorizontalAlignment="Stretch" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="OK" MinWidth="88" Click="OnOkClick" />
+            <Button Content="Cancel" MinWidth="88" Click="OnCancelClick" />
+        </StackPanel>
+    </StackPanel>
+</Window>

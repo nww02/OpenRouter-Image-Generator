@@ -40,6 +40,60 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     private int _openWindowCount;
 
+    // Toolbox / Edit menu state ----------------------------------------------
+
+    /// <summary>Whether the right-hand toolbox pane is shown.</summary>
+    [ObservableProperty]
+    private bool _isToolboxVisible;
+
+    /// <summary>The focused image document — the target of tool and undo actions.</summary>
+    [ObservableProperty]
+    private ImageDocumentViewModel? _activeDocument;
+
+    public ToolboxViewModel Toolbox { get; } = new();
+
+    public string ToolboxMenuItemHeader => IsToolboxVisible ? "_Hide Toolbox" : "_Show Toolbox";
+
+    partial void OnIsToolboxVisibleChanged(bool value) => OnPropertyChanged(nameof(ToolboxMenuItemHeader));
+
+    /// <summary>The image document the currently subscribed undo handler belongs to.</summary>
+    private ImageDocumentViewModel? _undoSubscribedDoc;
+
+    private void HandleActiveDocumentChanged(ImageDocumentViewModel? doc)
+    {
+        if (_undoSubscribedDoc is not null)
+            _undoSubscribedDoc.UndoStateChanged -= OnActiveDocumentUndoStateChanged;
+
+        ActiveDocument = doc;
+        _undoSubscribedDoc = doc;
+
+        if (doc is not null)
+            doc.UndoStateChanged += OnActiveDocumentUndoStateChanged;
+
+        RefreshUndoCommands();
+    }
+
+    private void OnActiveDocumentUndoStateChanged() => RefreshUndoCommands();
+
+    private void RefreshUndoCommands()
+    {
+        UndoCommand.NotifyCanExecuteChanged();
+        RedoCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand]
+    private void ToggleToolbox() => IsToolboxVisible = !IsToolboxVisible;
+
+    [RelayCommand(CanExecute = nameof(CanUndo))]
+    private void Undo() => ActiveDocument?.PerformUndo();
+
+    private bool CanUndo => ActiveDocument?.CanUndo ?? false;
+
+    [RelayCommand(CanExecute = nameof(CanRedo))]
+    private void Redo() => ActiveDocument?.PerformRedo();
+
+    private bool CanRedo => ActiveDocument?.CanRedo ?? false;
+
     public string BalanceText => CreditBalance is { } b
         ? $"Balance: ${b:0.00####}"
         : "Balance: —";
@@ -106,6 +160,13 @@ public partial class MainWindowViewModel : ViewModelBase
                 _ = RefreshBalanceAsync();
         };
         _dockFactory.WindowCountChanged += n => OpenWindowCount = n;
+
+        // Track the focused image document for the toolbox and Edit menu.
+        _dockFactory.ActiveDocumentChanged += HandleActiveDocumentChanged;
+
+        // The toolbox text editor follows the focused annotation of the
+        // focused document.
+        _dockFactory.ActiveAnnotationChanged += a => Toolbox.SetActiveAnnotation(a);
 
         var layout = _dockFactory.CreateLayout();
         if (layout is not null)
@@ -288,6 +349,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 _preferences.OpenRouterGenerationModelParametersFor = result.OpenRouterGenerationModelParametersFor;
                 _preferences.Theme = result.Theme;
                 _preferences.GenerationTimeoutSeconds = result.GenerationTimeoutSeconds;
+                _preferences.UndoStackSize = result.UndoStackSize;
 
                 // If the generation model changed, the stored parameter schema
                 // belongs to the old model — re-fetch for the new one and
@@ -299,6 +361,9 @@ public partial class MainWindowViewModel : ViewModelBase
                 }
 
                 _preferencesService.Save(_preferences);
+
+                // Undo depth applies to open windows immediately.
+                _dockFactory.ApplyUndoLimit(_preferences.UndoStackSize);
 
                 // Apply theme immediately
                 if (Avalonia.Application.Current is App app)

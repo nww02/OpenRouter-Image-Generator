@@ -38,6 +38,33 @@ public class DockFactory : Factory
     /// <summary>Raised when the number of open documents changes.</summary>
     public event Action<int>? WindowCountChanged;
 
+    /// <summary>
+    /// Raised when the active (focused) image document changes — used by the
+    /// toolbox/Edit menu to know which image a tool or undo acts on.
+    /// </summary>
+    public event Action<ImageDocumentViewModel?>? ActiveDocumentChanged;
+
+    /// <summary>Applies a new undo depth to every open image window.</summary>
+    public void ApplyUndoLimit(int slots)
+    {
+        if (_documentDock?.VisibleDockables is null)
+            return;
+        foreach (var doc in _documentDock.VisibleDockables.OfType<ImageDocumentViewModel>())
+            doc.SetUndoLimit(slots);
+    }
+
+    /// <summary>The focused image document, or null. The root dock's active
+    /// dockable is the document DOCK itself — the focused image document is
+    /// one level down, inside that dock.</summary>
+    public ImageDocumentViewModel? ActiveDocument =>
+        (_rootDock?.ActiveDockable as IDock)?.ActiveDockable as ImageDocumentViewModel;
+
+    /// <summary>
+    /// Raised when the focused text annotation changes in any document — the
+    /// toolbox text editor follows it.
+    /// </summary>
+    public event Action<TextAnnotationViewModel?>? ActiveAnnotationChanged;
+
     public DockFactory(
         IPreferencesService preferencesService,
         AppPreferences preferences,
@@ -48,6 +75,14 @@ public class DockFactory : Factory
         _preferences = preferences;
         _providerFactory = providerFactory;
         _imageIOService = imageIOService;
+
+        // Track focus changes made by clicking MDI windows and forward them
+        // as ActiveDocumentChanged.
+        ActiveDockableChanged += (_, e) =>
+        {
+            if (e.Dockable is ImageDocumentViewModel doc)
+                ActiveDocumentChanged?.Invoke(doc);
+        };
     }
 
     /// <summary>Forwards a document's reported API cost to subscribers.</summary>
@@ -177,9 +212,14 @@ public class DockFactory : Factory
         _documentDock.VisibleDockables?.Add(document);
         _documentDock.ActiveDockable = document;
 
+        // Relay this document's focused text annotation upward, so the
+        // (global) toolbox text editor can follow the focused MDI window.
+        document.SelectedAnnotationChanged += a => ActiveAnnotationChanged?.Invoke(a);
+
         // Report costs from this document upward (session total on the status
         // bar) and notify the window count.
         document.CostReported += c => RaiseSessionCost(c);
+        ActiveDocumentChanged?.Invoke(document);
         RaiseWindowCount();
     }
 

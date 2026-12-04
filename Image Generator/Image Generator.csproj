@@ -9,6 +9,7 @@
 
     <ItemGroup>
         <PackageReference Include="Avalonia" Version="12.1.6" />
+        <PackageReference Include="Avalonia.Controls.ColorPicker" Version="12.1.6" />
         <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
         <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
         <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.6" />
@@ -23,5 +24,6 @@
         <PackageReference Include="Dock.Avalonia.Themes.Fluent" Version="12.1.5" />
         <PackageReference Include="Dock.Model" Version="12.1.5" />
         <PackageReference Include="Dock.Model.Mvvm" Version="12.1.5" />
+        <PackageReference Include="Svg.Controls.Skia.Avalonia" Version="12.0.0.17" />
     </ItemGroup>
 </Project>

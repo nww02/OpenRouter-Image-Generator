@@ -55,6 +55,10 @@ public partial class PreferencesDialogViewModel : ViewModelBase
     [ObservableProperty]
     private string _generationTimeoutSeconds = "20";
 
+    /// <summary>Undo depth per image window, as text for the dialog field.</summary>
+    [ObservableProperty]
+    private string _undoStackSize = "10";
+
     [ObservableProperty]
     private string _theme;
 
@@ -99,6 +103,7 @@ public partial class PreferencesDialogViewModel : ViewModelBase
         _customVisionModel = existing.CustomVisionModel;
         _theme = existing.Theme;
         _generationTimeoutSeconds = existing.GenerationTimeoutSeconds.ToString();
+        _undoStackSize = existing.UndoStackSize.ToString();
 
         foreach (var d in existing.OpenRouterGenerationModelParameters)
             GenerationModelParameters.Add(d);
@@ -150,5 +155,9 @@ public partial class PreferencesDialogViewModel : ViewModelBase
         // Parse generation timeout (default to 20 on invalid input, minimum 0)
         var parsed = int.TryParse(GenerationTimeoutSeconds, out var seconds) ? seconds : 20;
         target.GenerationTimeoutSeconds = parsed < 0 ? 0 : parsed;
+
+        // Undo depth: clamp to 1-100 (default 10 on invalid input)
+        var undo = int.TryParse(UndoStackSize, out var slots) ? slots : 10;
+        target.UndoStackSize = undo < 1 ? 1 : (undo > 100 ? 100 : undo);
     }
 }

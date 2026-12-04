@@ -2,12 +2,30 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:local="using:Image_Generator.Views.Documents"
              xmlns:vm="using:Image_Generator.ViewModels.Documents"
              mc:Ignorable="d" d:DesignWidth="640" d:DesignHeight="420"
              x:Class="Image_Generator.Views.Documents.ImageDocumentView"
              x:DataType="vm:ImageDocumentViewModel">
 
     <UserControl.Styles>
+        <!-- The generation prompt box: light on dark, white on light. -->
+        <Style Selector="TextBox.promptBox">
+            <Setter Property="Background" Value="{DynamicResource PromptBackgroundBrush}" />
+        </Style>
+        <!-- Fully transparent in-place text editor: local values on the
+             TextBox lose to the Fluent theme's :focus style, which styles
+             the template's PART_BorderElement directly — so the chrome must
+             be killed at the template-part level. -->
+        <Style Selector="TextBox.annotationEditor">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox.annotationEditor:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
         <Style Selector="Border.historyItem">
             <Setter Property="BorderBrush" Value="LightGray" />
             <Setter Property="BorderThickness" Value="2" />
@@ -45,6 +63,7 @@
         <!-- Left: History Panel -->
         <Border Grid.Row="0" Grid.RowSpan="3" Grid.Column="0"
                 Margin="4,4,0,4"
+                Background="{DynamicResource HistoryBackgroundBrush}"
                 BorderBrush="Gray" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <ItemsControl ItemsSource="{Binding History}">
@@ -92,10 +111,16 @@
         <!-- Top: Main Canvas Area with Loading Overlay -->
         <Grid Grid.Row="0" Grid.Column="1" Margin="8,4,8,4"
               x:Name="CanvasHost" MinWidth="100" MinHeight="140">
-            <Border Background="Black" CornerRadius="2">
+            <!-- Chequer backing (empty-canvas / transparency indicator); the
+                 canvas border above it is transparent so the chequer shows
+                 through the letterbox margins. -->
+            <local:Checkerboard />
+            <Border Background="Transparent" CornerRadius="2"
+                    x:Name="CanvasBorder">
                 <Border.ContextMenu>
                     <ContextMenu>
                         <MenuItem Header="Copy Image" Click="OnCanvasContextMenuClick" Tag="CopyImage" IsEnabled="{Binding HasCurrentImage}" />
+                        <MenuItem Header="Convert to SVG" Click="OnCanvasContextMenuClick" Tag="ToSvg" IsEnabled="{Binding HasCurrentImage}" />
                     </ContextMenu>
                 </Border.ContextMenu>
                 <!-- Stretch="Uniform" scales the image proportionally to fit the canvas -->
@@ -142,6 +167,7 @@
                  splitter or window resize the panel. -->
             <TextBox Grid.Row="0"
                      x:Name="PromptTextBox"
+                     Classes="promptBox"
                      Text="{Binding CurrentPrompt}"
                      AcceptsReturn="True"
                      TextWrapping="Wrap"
@@ -161,11 +187,10 @@
                         ToolTip.Tip="Edit this window's model and generation parameters"
                         MinWidth="32" Padding="8,4" />
                 <Button Content="Build Prompt" Command="{Binding GeneratePromptCommand}" />
-                <Button Content="Image->Prompt" Command="{Binding GeneratePromptFromImageCommand}"
+                <Button Content="{Binding ImageToPromptButtonText}" Command="{Binding ImageToPromptButtonCommand}"
                         IsEnabled="{Binding HasCurrentImage}"
                         ToolTip.Tip="{Binding ImageToPromptButtonTooltip}" />
-                <Button Content="Prompt->Image" Command="{Binding GenerateImageCommand}"
-                        IsEnabled="{Binding !IsGenerating}"
+                <Button Content="{Binding GenerateImageButtonText}" Command="{Binding PromptToImageButtonCommand}"
                         ToolTip.Tip="{Binding GenerateButtonTooltip}" />
                 <Button Content="Save" Command="{Binding SaveImageCommand}"
                         IsEnabled="{Binding HasCurrentImage}" />

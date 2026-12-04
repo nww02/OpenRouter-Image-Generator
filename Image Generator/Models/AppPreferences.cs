@@ -43,6 +43,12 @@ public class AppPreferences
     public int GenerationTimeoutSeconds { get; set; } = 20;
 
     /// <summary>
+    /// Undo depth per image window (snapshots kept). 1-100, default 10.
+    /// Changed in Preferences; applies immediately to open windows.
+    /// </summary>
+    public int UndoStackSize { get; set; } = 10;
+
+    /// <summary>
     /// Running average cost per generation, keyed by
     /// "model|param1=value1|param2=value2…" (params sorted alphabetically).
     /// Updated after each successful generation; used for tooltip estimates.

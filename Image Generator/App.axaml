@@ -13,6 +13,45 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceInclude Source="avares://Dock.Avalonia.Themes.Fluent/Presets/Ide/Default.axaml" />
             </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <!-- Neutral greys, dialog-like: mid-grey toolbox / menu /
+                         status bar / image-window chrome; white drag area;
+                         white history + prompt. -->
+                    <SolidColorBrush x:Key="MdiBackgroundBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ToolIconBrush" Color="#4A4A4A" />
+                    <SolidColorBrush x:Key="ToolPaneBackgroundBrush" Color="#C8C8C8" />
+                    <SolidColorBrush x:Key="ToolPaneSplitterBrush" Color="#A0A0A0" />
+                    <!-- The Dock surfaces behind the MDI area resolve through
+                         several chained keys (RegionColor by default — the
+                         black/white offender); override them all. -->
+                    <SolidColorBrush x:Key="DockThemeBackgroundBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="DockSurfacePanelBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="DockSurfaceSidebarBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="DockSurfaceWorkbenchBrush" Color="#FFFFFF" />
+                    <!-- Image-window chrome (Dock's editor surface). -->
+                    <SolidColorBrush x:Key="DockSurfaceEditorBrush" Color="#C8C8C8" />
+                    <SolidColorBrush x:Key="HistoryBackgroundBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="PromptBackgroundBrush" Color="#FFFFFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <!-- Dark greys: mid-grey toolbox / menu / status bar /
+                         image-window chrome, light-grey drag area, slightly
+                         lighter history panel, black prompt box. -->
+                    <SolidColorBrush x:Key="MdiBackgroundBrush" Color="#A0A0A0" />
+                    <SolidColorBrush x:Key="ToolIconBrush" Color="#D0D4D8" />
+                    <SolidColorBrush x:Key="ToolPaneBackgroundBrush" Color="#4E4E4E" />
+                    <SolidColorBrush x:Key="ToolPaneSplitterBrush" Color="#6E6E6E" />
+                    <SolidColorBrush x:Key="DockThemeBackgroundBrush" Color="#A0A0A0" />
+                    <SolidColorBrush x:Key="DockSurfacePanelBrush" Color="#A0A0A0" />
+                    <SolidColorBrush x:Key="DockSurfaceSidebarBrush" Color="#A0A0A0" />
+                    <SolidColorBrush x:Key="DockSurfaceWorkbenchBrush" Color="#A0A0A0" />
+                    <!-- Image-window chrome (Dock's editor surface). -->
+                    <SolidColorBrush x:Key="DockSurfaceEditorBrush" Color="#4E4E4E" />
+                    <SolidColorBrush x:Key="HistoryBackgroundBrush" Color="#666666" />
+                    <SolidColorBrush x:Key="PromptBackgroundBrush" Color="#000000" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </Application.Resources>
 

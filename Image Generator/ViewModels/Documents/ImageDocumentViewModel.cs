@@ -4,7 +4,9 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -79,6 +81,528 @@ public partial class ImageDocumentViewModel : Document
     private bool _isDirty;
 
     public bool HasCurrentImage => CurrentImageBitmap is not null;
+
+    #region Undo / redo (pixels + text stack)
+
+    /// <summary>This image's undo stack (see UndoHistory for the model).
+    /// Depth comes from Preferences (1-100, default 10) at creation time.</summary>
+    public UndoHistory Undo { get; } = new(10);
+
+    /// <summary>Applies a new undo depth (from Preferences) to this window.</summary>
+    public void SetUndoLimit(int slots) => Undo.SetMaxSlots(slots);
+
+    /// <summary>
+    /// The working (most recently edited) state: pixels + text stack. Shown
+    /// at undo pointer 0; snapshots are shown at pointer &gt; 0.
+    /// </summary>
+    private ImageState? _workingState;
+
+    /// <summary>Raised whenever undo availability changes, for menu enable states.</summary>
+    public event Action? UndoStateChanged;
+
+    public bool CanUndo => Undo.CanUndo;
+    public bool CanRedo => Undo.CanRedo;
+
+    /// <summary>Steps back one state (pixels AND annotations) and displays it.
+    /// An open text gesture is CLOSED (not cancelled): its pre-change
+    /// snapshot is exactly what this undo restores. Cancelling would discard
+    /// that snapshot and make the undo a silent no-op.</summary>
+    public void PerformUndo()
+    {
+        if (!Undo.CanUndo)
+            return;
+        DiscardPendingShape();
+        CloseTextGesture(commit: true);
+        Undo.Undo();
+        ApplyState(Undo.Displayed(_workingState!));
+        NotifyUndoStateChanged();
+    }
+
+    /// <summary>Steps forward one state (back to the working state at 0).</summary>
+    public void PerformRedo()
+    {
+        if (!Undo.CanRedo)
+            return;
+        DiscardPendingShape();
+        CloseTextGesture(commit: true);
+        Undo.Redo();
+        ApplyState(Undo.Displayed(_workingState!));
+        NotifyUndoStateChanged();
+    }
+
+    /// <summary>
+    /// Displays an undo state: pixels into the display, annotations into the
+    /// live stack. Used by undo/redo only.
+    /// </summary>
+    private void ApplyState(ImageState state)
+    {
+        CurrentImageBitmap = state.Image;
+        ReplaceAnnotations(state.Texts);
+    }
+
+    /// <summary>
+    /// Resets the undo stack for a fresh image (loaded / generated / restored).
+    /// The stack is left empty — the first tool edit pushes the pre-edit state
+    /// itself, which avoids duplicating the image (see UndoHistory).
+    /// The text stack is cleared: history records hold flattened generations,
+    /// so a replaced image has no surviving annotations.
+    /// Call AFTER CurrentImageBitmap has been assigned the new image.
+    /// </summary>
+    private void ResetUndoState()
+    {
+        // Bitmap can be null on the "no records left" path — a stateless doc.
+        _workingState = CurrentImageBitmap is null
+            ? null
+            : new ImageState(CurrentImageBitmap, ImageState.EmptyTexts);
+        DiscardPendingShape();
+        Undo.Reset();
+        Annotations.Clear();
+        ClearAnnotationSelection();
+        NotifyUndoStateChanged();
+    }
+
+    /// <summary>Public so tool strokes can refresh menu states after an abandon.</summary>
+    public void NotifyUndoStateChanged()
+    {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        UndoStateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// The single entry point before every tool stroke on this image.
+    /// Commits any open text-edit gesture first, then destroys any redo tail
+    /// (adopting the viewed state as the working state), then pushes a
+    /// snapshot of the pre-edit state. One snapshot per edit, every code path.
+    /// Returns the image the tool must paint onto: a clone of the pre-edit
+    /// working image. The caller assigns the painted result back via
+    /// <see cref="CommitPaintedImage"/>.
+    /// </summary>
+    public Bitmap PrepareToolEdit()
+    {
+        CloseTextGesture(commit: true);
+
+        // Phase 1: if the user is viewing an old state, adopt it.
+        var adopted = Undo.TrimToCurrent();
+        if (adopted is not null)
+        {
+            _workingState!.Image.Dispose();
+            _workingState = adopted;
+        }
+
+        // Phase 2: snapshot the pre-edit state (bitmap clone — the working
+        // image is about to be painted over and the snapshot must not share
+        // pixels; annotations are value snapshots).
+        Undo.Push(new ImageState(
+            ImageUtils.CloneBitmap(_workingState!.Image),
+            CaptureAnnotations()));
+
+        NotifyUndoStateChanged();
+        return ImageUtils.CloneBitmap(_workingState.Image);
+    }
+
+    /// <summary>
+    /// Updates the live display during a stroke WITHOUT touching undo, dirty
+    /// or title state. The stroke owns the bitmap (it commits it later via
+    /// <see cref="CommitPaintedImage"/>, or abandons it on cancellation).
+    /// </summary>
+    public void SetDisplayImage(Bitmap preview)
+    {
+        CurrentImageBitmap = preview;
+    }
+
+    /// <summary>
+    /// Re-displays the untouched working image after a cancelled stroke. Must
+    /// be called before the stroke disposes its preview canvases — the last
+    /// preview is usually still the displayed bitmap.
+    /// </summary>
+    public void RestoreWorkingImageDisplay()
+    {
+        CurrentImageBitmap = _workingState!.Image;
+    }
+
+    /// <summary>
+    /// Completes a tool edit: the painted bitmap becomes the working image
+    /// and is displayed. Called when a stroke ends (mouse release).
+    /// </summary>
+    public void CommitPaintedImage(Bitmap painted)
+    {
+        _workingState!.Image.Dispose();
+        _workingState = new ImageState(painted, CaptureAnnotations());
+        CurrentImageBitmap = painted;
+        IsDirty = true;
+        UpdateTitle();
+        NotifyUndoStateChanged();
+    }
+
+    /// <summary>
+    /// The current view flattened to PNG bytes: working pixels plus the text
+    /// stack composited at image resolution. Every raster consumer of the
+    /// live image (save, copy, image→prompt) goes through here.
+    /// </summary>
+    public byte[]? CurrentImagePngBytes() =>
+        _workingState?.Image is not { } bmp
+            ? null
+            // A pending (unbaked) shape lives only on the display preview —
+            // export what the user sees.
+            : ImageUtils.BitmapToPngBytes(HasPendingShape
+                ? CurrentImageBitmap!
+                : ImageUtils.CompositeAnnotations(bmp, Annotations));
+
+    /// <summary>
+    /// The working pixels WITHOUT the text stack — the "underlying image".
+    /// SVG conversion uses this: the LLM vectorises the picture, and the
+    /// text layer is baked in afterwards as crisp vector paths.
+    /// </summary>
+    public byte[]? CurrentBaseImagePngBytes() =>
+        _workingState?.Image is not { } bmp
+            ? null
+            : ImageUtils.BitmapToPngBytes(bmp);
+
+    #endregion
+
+    #region Floating text annotations
+
+    /// <summary>The floating text stack, rendered as a vector overlay.</summary>
+    public ObservableCollection<TextAnnotationViewModel> Annotations { get; } = new();
+
+    /// <summary>The focused annotation (drives the toolbox text editor).</summary>
+    public TextAnnotationViewModel? SelectedAnnotation { get; private set; }
+
+    /// <summary>Raised when the focused annotation changes (toolbox editor follows).</summary>
+    public event Action<TextAnnotationViewModel?>? SelectedAnnotationChanged;
+
+    /// <summary>Gesture/undo plumbing: an open gesture holds a pre-session snapshot.</summary>
+    private bool _textGestureOpen;
+
+    /// <summary>Whether any annotation change happened during the open gesture.</summary>
+    private bool _textGestureDirty;
+
+    /// <summary>
+    /// Opens a text-edit undo gesture: snapshots the current state once, and
+    /// coalesces all annotation changes until the gesture closes. Idempotent.
+    /// </summary>
+    public void OpenTextGesture()
+    {
+        if (_textGestureOpen || _workingState is null)
+            return;
+        Undo.Push(new ImageState(
+            ImageUtils.CloneBitmap(_workingState.Image), CaptureAnnotations()));
+        _textGestureOpen = true;
+        _textGestureDirty = false;
+        NotifyUndoStateChanged();
+    }
+
+    /// <summary>
+    /// Closes the open gesture. A gesture with no changes is discarded (so
+    /// merely selecting an annotation never eats an undo slot); one with
+    /// changes commits as an undo point.
+    /// </summary>
+    public void CloseTextGesture(bool commit)
+    {
+        if (!_textGestureOpen)
+            return;
+        _textGestureOpen = false;
+        if (!commit || !_textGestureDirty)
+            Undo.DiscardLast();
+        _textGestureDirty = false;
+        NotifyUndoStateChanged();
+    }
+
+    /// <summary>Undo/redo restore states wholesale — drop any open gesture.</summary>
+    /// <summary>Marks the open gesture as changed (so it won't be discarded).</summary>
+    public void MarkTextGestureDirty() => _textGestureDirty = true;
+
+    /// <summary>Value copies of the whole text stack, for undo snapshots.</summary>
+    private IReadOnlyList<TextAnnotationViewModel.Snapshot> CaptureAnnotations() =>
+        Annotations.Select(a => a.Capture()).ToArray();
+
+    /// <summary>Replaces the live text stack from a snapshot (undo/redo).</summary>
+    private void ReplaceAnnotations(IReadOnlyList<TextAnnotationViewModel.Snapshot> snapshots)
+    {
+        ClearAnnotationSelection();
+        Annotations.Clear();
+        foreach (var s in snapshots)
+        {
+            var a = new TextAnnotationViewModel();
+            a.RestoreFrom(s);
+            a.PropertyChanged += OnAnnotationPropertyChanged;
+            Annotations.Add(a);
+        }
+        NotifyOverlayChanged();
+    }
+
+    /// <summary>
+    /// Property changes on an annotation coalesce into the open gesture (or
+    /// open one lazily — note: opened AFTER the first change applies, so the
+    /// first undo of a keyboard-edit session restores to just-after the first
+    /// keystroke).
+    /// </summary>
+    private void OnAnnotationPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        // Font-size and text changes rescale the box width along with the
+        // height (the text gets wider as it gets bigger) — and are clamped
+        // so the text cannot extend past the right or bottom edge of the
+        // image.
+        if (sender is TextAnnotationViewModel sized &&
+            (e.PropertyName == nameof(TextAnnotationViewModel.FontSizePx) ||
+             e.PropertyName == nameof(TextAnnotationViewModel.Text)))
+        {
+            if (_workingState?.Image is { } bmp && !string.IsNullOrEmpty(sized.Text))
+            {
+                var availableW = Math.Max(16, bmp.PixelSize.Width - sized.X);
+                var availableH = Math.Max(16, bmp.PixelSize.Height - sized.Y);
+                var width = sized.BuildFormattedText(1.0).Width;
+                var height = sized.GetPixelHeight(1.0);
+
+                // Width and height both scale linearly with font size: take
+                // the tighter of the two constraints and shrink until it fits.
+                var limit = Math.Min(availableW / Math.Max(1, width),
+                                     availableH / Math.Max(1, height));
+                if (limit < 1)
+                    sized.FontSizePx = Math.Max(8, sized.FontSizePx * limit);
+            }
+            sized.UpdateAutoSize();
+        }
+
+        if (e.PropertyName is nameof(TextAnnotationViewModel.Text)
+            or nameof(TextAnnotationViewModel.FontFamily)
+            or nameof(TextAnnotationViewModel.FontSizePx)
+            or nameof(TextAnnotationViewModel.FillColor)
+            or nameof(TextAnnotationViewModel.OutlineColor)
+            or nameof(TextAnnotationViewModel.OutlineScale)
+            or nameof(TextAnnotationViewModel.X)
+            or nameof(TextAnnotationViewModel.Y)
+            or nameof(TextAnnotationViewModel.WidthPx))
+        {
+            OpenTextGesture();
+            MarkTextGestureDirty();
+        }
+    }
+
+    /// <summary>
+    /// Makes the given annotation the focused one (deselecting others) and
+    /// manages the edit gesture around it. Null clears the selection.
+    /// </summary>
+    public void SelectAnnotation(TextAnnotationViewModel? annotation)
+    {
+        if (ReferenceEquals(SelectedAnnotation, annotation))
+        {
+            if (annotation is not null)
+                SelectedAnnotationChanged?.Invoke(annotation);
+            return;
+        }
+
+        CloseTextGesture(commit: true);
+
+        SelectedAnnotation = annotation;
+        foreach (var a in Annotations)
+            a.IsSelected = ReferenceEquals(a, annotation);
+
+        if (annotation is not null)
+            OpenTextGesture(); // pre-session snapshot; discarded if nothing changes
+
+        SelectedAnnotationChanged?.Invoke(annotation);
+    }
+
+    /// <summary>Clears the selection (clicking empty canvas with the arrow).</summary>
+    public void ClearAnnotationSelection() => SelectAnnotation(null);
+
+    /// <summary>
+    /// Creates an annotation from the text tool's current options at the
+    /// given image position, focuses it, and returns it (the view starts
+    /// in-place editing). Pushes a pre-create undo state.
+    /// </summary>
+    public TextAnnotationViewModel AddTextAnnotation(
+        Point at, string fontFamily, double fontSizePx,
+        Color fill, Color outline, double outlineWidth)
+    {
+        CloseTextGesture(commit: true);
+        OpenTextGesture(); // pre-create state
+
+        var a = new TextAnnotationViewModel
+        {
+            Text = string.Empty,
+            FontFamily = fontFamily,
+            FontSizePx = fontSizePx,
+            FillColor = fill,
+            OutlineColor = outline,
+            OutlineScale = outlineWidth,
+            // Near-zero width; UpdateAutoSize grows it to the text as typed.
+            WidthPx = 6,
+            X = at.X,
+            Y = at.Y,
+            IsSelected = true
+        };
+        a.PropertyChanged += OnAnnotationPropertyChanged;
+
+        SelectedAnnotation = null;
+        foreach (var other in Annotations)
+            other.IsSelected = false;
+        Annotations.Add(a);
+        SelectedAnnotation = a;
+        MarkTextGestureDirty(); // the new annotation itself is the change
+        SelectedAnnotationChanged?.Invoke(a);
+        NotifyOverlayChanged();
+        return a;
+    }
+
+    /// <summary>
+    /// Deletes the focused annotation. The current (pre-delete) state —
+    /// including any typing since selection — is committed first, so undo
+    /// restores the text box.
+    /// </summary>
+    public void DeleteSelectedAnnotation()
+    {
+        if (SelectedAnnotation is not { } target)
+            return;
+        RemoveAnnotation(target);
+    }
+
+    /// <summary>
+    /// Removes an annotation with an undo push (pre-delete state committed
+    /// first). Also used to clean up empty text boxes on edit commit.
+    /// </summary>
+    public void RemoveAnnotation(TextAnnotationViewModel target)
+    {
+        CloseTextGesture(commit: true);
+        OpenTextGesture();
+
+        target.PropertyChanged -= OnAnnotationPropertyChanged;
+        Annotations.Remove(target);
+        MarkTextGestureDirty();
+        if (ReferenceEquals(SelectedAnnotation, target))
+        {
+            SelectedAnnotation = null;
+            SelectedAnnotationChanged?.Invoke(null);
+        }
+        CloseTextGesture(commit: true);
+        NotifyOverlayChanged();
+    }
+
+    /// <summary>
+    /// Shifts the text stack after a crop by (−x, −y) and removes annotations
+    /// that ended up outside the cropped image (their measured pixel bounds
+    /// are used for the bottom/right checks).
+    /// </summary>
+    public void ApplyCropToAnnotations(int cropX, int cropY, int newWidth, int newHeight)
+    {
+        if (Annotations.Count == 0)
+            return;
+
+        CloseTextGesture(commit: true);
+        OpenTextGesture();
+
+        var removed = new List<TextAnnotationViewModel>();
+        foreach (var a in Annotations)
+        {
+            a.X -= cropX;
+            a.Y -= cropY;
+
+            var pixelHeight = a.GetPixelHeight(1.0);
+            var outside =
+                a.X >= newWidth || a.Y >= newHeight ||
+                a.X + a.WidthPx <= 0 || a.Y + pixelHeight <= 0;
+            if (outside)
+                removed.Add(a);
+        }
+
+        foreach (var a in removed)
+        {
+            a.PropertyChanged -= OnAnnotationPropertyChanged;
+            Annotations.Remove(a);
+            if (ReferenceEquals(SelectedAnnotation, a))
+                SelectedAnnotation = null;
+        }
+
+        if (removed.Count > 0 && SelectedAnnotation is null)
+            SelectedAnnotationChanged?.Invoke(null);
+
+        MarkTextGestureDirty();
+        CloseTextGesture(commit: true);
+        NotifyOverlayChanged();
+    }
+
+    /// <summary>Raised whenever the annotation set changes (overlay rebuilds children).</summary>
+    public event Action? OverlayChanged;
+
+    private void NotifyOverlayChanged() => OverlayChanged?.Invoke();
+
+    #endregion
+
+    #region Pending shape (rectangle/oval handover)
+
+    private Tools.PendingShape? _pendingShape;
+
+    /// <summary>A drawn shape awaits baking (dashed rect + shape on display).</summary>
+    public bool HasPendingShape => _pendingShape is not null;
+
+    /// <summary>The pending shape's bounds, in image pixels.</summary>
+    public Rect PendingShapeBounds => _pendingShape?.Bounds ?? default;
+
+    /// <summary>Raised when the pending shape is created, moved or baked.</summary>
+    public event Action? PendingShapeChanged;
+
+    /// <summary>
+    /// Takes ownership of the pre-edit image from a finished stroke and shows
+    /// the shape as pending (draggable / resizable, not yet baked). Style
+    /// (fill/border/border-scale/invert) can be tweaked live afterwards.
+    /// </summary>
+    public void BeginPendingShape(Tools.ShapeKind kind, Rect bounds,
+        Avalonia.Media.Color fill, Avalonia.Media.Color border, double borderScale,
+        bool invert, Bitmap baseImage)
+    {
+        _pendingShape?.Dispose();
+        _pendingShape = new Tools.PendingShape(this, baseImage, kind, bounds, fill, border, borderScale, invert);
+        _pendingShape.RenderPreview();
+        PendingShapeChanged?.Invoke();
+    }
+
+    /// <summary>The view calls this once the pending shape's view is arranged,
+    /// so hairlines render at true display thickness.</summary>
+    public void SetPendingShapeDisplayScale(double scale) => _pendingShape?.SetDisplayScale(scale);
+
+    /// <summary>Live style changes from the toolbox sliders (RGBA, border
+    /// scale, invert) apply to the pending shape immediately.</summary>
+    public void UpdatePendingShapeStyle(
+        Avalonia.Media.Color fill, Avalonia.Media.Color border, double borderScale, bool invert) =>
+        _pendingShape?.SetStyle(fill, border, borderScale, invert);
+
+    /// <summary>Moves/resizes the pending shape (image-pixel bounds).</summary>
+    public void MovePendingShape(Rect newBounds)
+    {
+        if (_pendingShape is null)
+            return;
+        _pendingShape.RenderPreviewAt(newBounds);
+        PendingShapeChanged?.Invoke();
+    }
+
+    /// <summary>Bakes the pending shape into the image (click elsewhere).</summary>
+    public void CommitPendingShape()
+    {
+        if (_pendingShape is null)
+            return;
+        var shape = _pendingShape;
+        _pendingShape = null;
+        shape.Bake();
+        PendingShapeChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Abandons the pending shape without baking (undo/redo/new image) —
+    /// restores the untouched working image.
+    /// </summary>
+    public void DiscardPendingShape()
+    {
+        if (_pendingShape is null)
+            return;
+        var shape = _pendingShape;
+        _pendingShape = null;
+        shape.Dispose();
+        PendingShapeChanged?.Invoke();
+    }
+
+    #endregion
 
     /// <summary>
     /// Builds a deterministic lookup key for the cost-history dictionary from a
@@ -234,6 +758,7 @@ public partial class ImageDocumentViewModel : Document
         CurrentPrompt = prompt ?? string.Empty;
         CurrentImageBitmap = ImageUtils.BytesToBitmap(imageData);
         IsDirty = false;
+        ResetUndoState();
 
         // Adopt the sidecar's model (if any) as this window's model, and
         // queue its saved parameters. The ModelParameters collection is
@@ -304,8 +829,62 @@ public partial class ImageDocumentViewModel : Document
         // also restores those parameter values into the window.
         ApplyParameterValues(record.Record.Parameters);
 
+        ResetUndoState();
+
         foreach (var item in History)
             item.IsSelected = item == record;
+    }
+
+    // ------------------------------------------------- cancellable API calls
+
+    private CancellationTokenSource? _generationCts;
+    private CancellationTokenSource? _visionCts;
+
+    /// <summary>A Prompt→Image call is in flight (button shows Cancel).</summary>
+    [ObservableProperty]
+    private bool _isImageOpRunning;
+
+    /// <summary>An Image→Prompt (vision) call is in flight (button shows Cancel).</summary>
+    [ObservableProperty]
+    private bool _isVisionOpRunning;
+
+    public string GenerateImageButtonText =>
+        IsImageOpRunning ? "Cancel" : "Prompt->Image";
+
+    public string ImageToPromptButtonText =>
+        IsVisionOpRunning ? "Cancel" : "Image->Prompt";
+
+    partial void OnIsImageOpRunningChanged(bool value) =>
+        OnPropertyChanged(nameof(GenerateImageButtonText));
+
+    partial void OnIsVisionOpRunningChanged(bool value) =>
+        OnPropertyChanged(nameof(ImageToPromptButtonText));
+
+    /// <summary>
+    /// The Prompt→Image button: starts the generation, or — while one is in
+    /// flight — aborts the API connection (cancelling the HTTP request).
+    /// </summary>
+    [RelayCommand]
+    private void PromptToImageButton()
+    {
+        if (IsImageOpRunning)
+        {
+            _generationCts?.Cancel();
+            return;
+        }
+        _ = GenerateImageAsync();
+    }
+
+    /// <summary>The Image→Prompt button: same start-or-cancel pattern.</summary>
+    [RelayCommand]
+    private void ImageToPromptButton()
+    {
+        if (IsVisionOpRunning)
+        {
+            _visionCts?.Cancel();
+            return;
+        }
+        _ = GeneratePromptFromImageAsync();
     }
 
     [RelayCommand]
@@ -315,7 +894,9 @@ public partial class ImageDocumentViewModel : Document
             return;
 
         IsGenerating = true;
+        IsImageOpRunning = true;
         var cancellationSource = new CancellationTokenSource();
+        _generationCts = cancellationSource;
 
         try
         {
@@ -390,6 +971,7 @@ public partial class ImageDocumentViewModel : Document
             CurrentPrompt = record.Prompt;
             CurrentImageBitmap = ImageUtils.BytesToBitmap(imageBytes);
             IsDirty = true;
+            ResetUndoState();
             UpdateTitle();
 
             foreach (var item in History)
@@ -397,7 +979,8 @@ public partial class ImageDocumentViewModel : Document
         }
         catch (TaskCanceledException)
         {
-            // Generation was cancelled by the user via the timeout dialog.
+            // Generation was cancelled — by the user via the timeout dialog,
+            // or by the Cancel button aborting the API call.
             System.Diagnostics.Debug.WriteLine("[GenerateImageAsync] Cancelled by user");
         }
         catch (Exception ex)
@@ -409,6 +992,8 @@ public partial class ImageDocumentViewModel : Document
         finally
         {
             IsGenerating = false;
+            IsImageOpRunning = false;
+            _generationCts = null;
         }
     }
 
@@ -532,8 +1117,10 @@ public partial class ImageDocumentViewModel : Document
             if (file is null) return;
 
             var filePath = file.Path.LocalPath;
+            // The current VIEW (edits + text stack flattened), not the
+            // pristine record — Save writes what you see.
             await _imageIOService.SaveImageAsync(
-                filePath, CurrentRecord.Record.ImageData, CurrentPrompt,
+                filePath, CurrentImagePngBytes() ?? CurrentRecord.Record.ImageData, CurrentPrompt,
                 CurrentRecord.Record.Model,
                 CurrentRecord.Record.Parameters.Count > 0 ? CurrentRecord.Record.Parameters : null,
                 CurrentRecord.Record.Cost);
@@ -545,7 +1132,7 @@ public partial class ImageDocumentViewModel : Document
         catch (Exception ex)
         {
             var errMsg = ex is ApiException apiEx ? apiEx.ToDisplayString() : $"Save failed: {ex.Message}";
-            System.Diagnostics.Debug.WriteLine($"[SaveImageAsync] {errMsg}");
+            System.Diagnostics.Debug.WriteLine($"[SaveImageAsync] {errMsg}\n{ex.StackTrace}");
             await ShowErrorAsync(errMsg);
         }
     }
@@ -658,6 +1245,7 @@ public partial class ImageDocumentViewModel : Document
             CurrentRecord = null;
             CurrentPrompt = string.Empty;
             CurrentImageBitmap = null;
+            ResetUndoState();
         }
     }
 
@@ -702,6 +1290,30 @@ public partial class ImageDocumentViewModel : Document
         }
     }
 
+    /// <summary>
+    /// Copies the CURRENT view (edits + text stack flattened) to the system
+    /// clipboard. Used by the canvas right-click Copy Image.
+    /// </summary>
+    public async Task CopyCurrentImageAsync()
+    {
+        var topLevel = GetTopLevel();
+        if (topLevel?.Clipboard is not { } clipboard || CurrentImageBitmap is null) return;
+
+        try
+        {
+            var bytes = CurrentImagePngBytes();
+            if (bytes is null) return;
+            var bitmap = ImageUtils.BytesToBitmap(bytes);
+            if (bitmap is null) return;
+            await clipboard.SetBitmapAsync(bitmap);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[CopyCurrentImageAsync] Failed: {ex.Message}");
+            await ShowErrorAsync($"Failed to copy image to clipboard: {ex.Message}");
+        }
+    }
+
     #endregion
 
     [RelayCommand]
@@ -742,6 +1354,88 @@ public partial class ImageDocumentViewModel : Document
         }
     }
 
+    /// <summary>Tooltip for the Image→SVG button.</summary>
+    public string ImageToSvgButtonTooltip
+    {
+        get
+        {
+            var model = GetVisionModel();
+            return FormatCostTooltip(model, "Convert image to SVG");
+        }
+    }
+
+    /// <summary>
+    /// Asks the vision model to describe the current image as an SVG document
+    /// (image-to-SVG rides the same vision pipeline as image-to-prompt — an
+    /// image-generation model cannot emit XML). The SVG source is shown in a
+    /// dialog for saving; costs join the session total.
+    /// </summary>
+    [RelayCommand]
+    private async Task ConvertImageToSvgAsync()
+    {
+        if (CurrentRecord is null || CurrentImageBitmap is null)
+            return;
+
+        IsGenerating = true;
+        try
+        {
+            var provider = CreateProvider();
+            var visionModel = GetVisionModel();
+
+            var prompt =
+                "Convert this image into a single self-contained SVG document. " +
+                "Reply with ONLY the SVG XML — no prose, no markdown fences. " +
+                "The SVG must have an explicit width/height/viewBox and use " +
+                "shapes, paths and fills to reproduce the image's composition, " +
+                "colours and shapes as faithfully as the format allows.";
+
+            // The user's prompt box doubles as extra steering for conversions:
+            // append it so near-misses can be corrected without re-generating.
+            if (!string.IsNullOrWhiteSpace(CurrentPrompt))
+            {
+                prompt += "\n\nAdditional instructions from the user: " + CurrentPrompt.Trim();
+            }
+
+            var (reply, cost) = await provider.VisionChatCompletionWithCostAsync(
+                prompt, CurrentBaseImagePngBytes() ?? CurrentRecord.Record.ImageData, visionModel, GetApiKey(), CancellationToken.None);
+
+            CostReported?.Invoke(cost);
+
+            var svg = SvgTextUtils.ExtractSvg(reply);
+            if (string.IsNullOrWhiteSpace(svg))
+            {
+                await ShowErrorAsync("The model returned no SVG content.");
+                return;
+            }
+
+            // Bake the text stack in as vector paths — the LLM only ever saw
+            // the picture without text, so the layer is the sole text.
+            svg = SvgTextUtils.AppendTextLayer(svg, Annotations);
+
+            var topLevel = GetTopLevel();
+            if (topLevel is Window window)
+            {
+                // Non-modal: the whoosher stops here (not when the window
+                // closes) and the app stays interactive; each conversion
+                // opens its own window.
+                IsGenerating = false;
+                var dialog = new SvgViewerDialog();
+                dialog.Initialize(svg);
+                dialog.Show(window);
+            }
+        }
+        catch (Exception ex)
+        {
+            var errMsg = ex is ApiException apiEx ? apiEx.ToDisplayString() : $"SVG conversion failed: {ex.Message}";
+            System.Diagnostics.Debug.WriteLine($"[ConvertImageToSvgAsync] {errMsg}");
+            await ShowErrorAsync(errMsg);
+        }
+        finally
+        {
+            IsGenerating = false;
+        }
+    }
+
     [RelayCommand]
     private async Task GeneratePromptFromImageAsync()
     {
@@ -749,6 +1443,9 @@ public partial class ImageDocumentViewModel : Document
             return;
 
         IsGenerating = true;
+        IsVisionOpRunning = true;
+        var visionCts = new CancellationTokenSource();
+        _visionCts = visionCts;
         try
         {
             var provider = _providerFactory.CreateProvider(_preferences.SelectedProviderId, _preferences);
@@ -760,7 +1457,7 @@ public partial class ImageDocumentViewModel : Document
             var userPrompt = "Describe this image in vivid detail as a prompt for an image generation AI. Focus on: subject, setting, lighting, colours, composition, style, mood.";
 
             var (description, visionCost) = await provider.VisionChatCompletionWithCostAsync(
-                userPrompt, CurrentRecord.Record.ImageData, visionModel, apiKey, CancellationToken.None);
+                userPrompt, CurrentImagePngBytes() ?? CurrentRecord.Record.ImageData, visionModel, apiKey, visionCts.Token);
 
             CurrentPrompt = description;
             CostReported?.Invoke(visionCost);
@@ -768,6 +1465,11 @@ public partial class ImageDocumentViewModel : Document
             // Record the vision-analysis cost for the Image→Prompt tooltip.
             if (visionCost.HasValue)
                 UpdateCostAverage(visionModel, visionCost.Value);
+        }
+        catch (TaskCanceledException)
+        {
+            // Cancelled by the user via the Image→Prompt button.
+            System.Diagnostics.Debug.WriteLine("[GeneratePromptFromImageAsync] Cancelled by user");
         }
         catch (Exception ex)
         {
@@ -778,6 +1480,8 @@ public partial class ImageDocumentViewModel : Document
         finally
         {
             IsGenerating = false;
+            IsVisionOpRunning = false;
+            _visionCts = null;
         }
     }
 

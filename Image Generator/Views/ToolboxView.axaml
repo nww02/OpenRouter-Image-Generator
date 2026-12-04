@@ -1,0 +1,364 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:Image_Generator.ViewModels"
+             xmlns:ctl="using:Image_Generator.Views.Documents"
+             xmlns:v="using:Image_Generator.Converters"
+             mc:Ignorable="d" d:DesignWidth="240" d:DesignHeight="480"
+             x:Class="Image_Generator.Views.ToolboxView"
+             x:DataType="vm:ToolboxViewModel">
+
+    <UserControl.Resources>
+        <!-- Square icon button for the tool strip: neutral by default, light
+             blue when checked (selected tool). -->
+        <ControlTheme x:Key="ToolButton" TargetType="RadioButton">
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd"
+                            Width="48" Height="48"
+                            Margin="2"
+                            Background="Transparent"
+                            BorderBrush="Gray"
+                            BorderThickness="1"
+                            CornerRadius="4">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:checked /template/ Border#Bd">
+                <Setter Property="Background" Value="LightBlue" />
+                <Setter Property="BorderBrush" Value="DodgerBlue" />
+            </Style>
+        </ControlTheme>
+    </UserControl.Resources>
+
+    <UserControl.Styles>
+        <Style Selector="Path.toolIcon">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Fill" Value="{DynamicResource ToolIconBrush}" />
+        </Style>
+        <Style Selector="TextBlock.channelLabel">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+        </Style>
+        <Style Selector="TextBox.channelValue">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="2,0" />
+            <Setter Property="Margin" Value="0,1" />
+        </Style>
+        <!-- Compact sliders: the options panels pack many rows, so the
+             default track height is excessive. -->
+        <Style Selector="Slider">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Height" Value="20" />
+        </Style>
+    </UserControl.Styles>
+
+    <!-- Top half: tool strip (wraps, scrolls when tall). Bottom half: options
+         for the selected tool. -->
+    <!-- Top half: tool strip; bottom half: options for the selected tool.
+         A splitter between them starts both halves at 50%. -->
+    <Grid RowDefinitions="*,6,*">
+        <GridSplitter Grid.Row="1"
+                      ResizeDirection="Rows"
+                      ResizeBehavior="PreviousAndNext"
+                      Background="{DynamicResource ToolPaneSplitterBrush}" />
+        <ScrollViewer Grid.Row="0"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto">
+            <WrapPanel Margin="4">
+                <RadioButton GroupName="Tool"
+                             Theme="{StaticResource ToolButton}"
+                             IsChecked="{Binding IsCursorSelected}"
+                             ToolTip.Tip="Cursor (no tool)">
+                    <Path Classes="toolIcon"
+                          Data="M 5 2 L 5 20.5 L 10 15.5 L 13.2 22 L 16.4 20.4 L 13.3 14.2 L 19.5 13 Z" />
+                </RadioButton>
+                <RadioButton GroupName="Tool"
+                             Theme="{StaticResource ToolButton}"
+                             IsChecked="{Binding IsBrushSelected}"
+                             ToolTip.Tip="Paintbrush">
+                    <Path Classes="toolIcon"
+                          Data="M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.76 0 5-2.24 5-5 0-1.66-1.34-3-3-3zm13.71-9.37l-1.34-1.34c-.39-.39-1.02-.39-1.41 0L9 12.25 11.75 15l8.96-8.96c.39-.39.39-1.02 0-1.41z" />
+                </RadioButton>
+                <RadioButton GroupName="Tool"
+                             Theme="{StaticResource ToolButton}"
+                             IsChecked="{Binding IsRectangleSelected}"
+                             ToolTip.Tip="Rectangle">
+                    <Path Classes="toolIcon"
+                          Data="M3 5 h18 v14 h-18 Z" />
+                </RadioButton>
+                <RadioButton GroupName="Tool"
+                             Theme="{StaticResource ToolButton}"
+                             IsChecked="{Binding IsOvalSelected}"
+                             ToolTip.Tip="Oval">
+                    <Ellipse Width="20" Height="14" Fill="{DynamicResource ToolIconBrush}" />
+                </RadioButton>
+                <RadioButton GroupName="Tool"
+                             Theme="{StaticResource ToolButton}"
+                             IsChecked="{Binding IsCropSelected}"
+                             ToolTip.Tip="Crop">
+                    <Path Width="28" Height="28"
+                          Data="M8 4 L8 21 L24 21 M4 8 L21 8 L21 24"
+                          Stroke="{DynamicResource ToolIconBrush}"
+                          StrokeThickness="2" />
+                </RadioButton>
+                <RadioButton GroupName="Tool"
+                             Theme="{StaticResource ToolButton}"
+                             IsChecked="{Binding IsTextSelected}"
+                             ToolTip.Tip="Text">
+                    <TextBlock Text="T" FontSize="22" FontWeight="Bold"
+                               Foreground="{DynamicResource ToolIconBrush}" />
+                </RadioButton>
+            </WrapPanel>
+        </ScrollViewer>
+
+        <!-- Border line under the options panel (visual bottom edge). -->
+        <Border Grid.Row="2" BorderBrush="Gray" BorderThickness="0,1,0,0"
+                VerticalAlignment="Top" Height="1" Margin="0,-1,0,0" />
+
+        <!-- Paintbrush options: RGB sliders with editable values, colour
+             preview, brush size. -->
+        <Grid Grid.Row="2"
+              Margin="8,8,8,8"
+              ColumnDefinitions="Auto,*,56"
+              RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto"
+              IsVisible="{Binding IsBrushSelected}">
+
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="R" Classes="channelLabel" />
+            <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding BrushR}" />
+            <TextBox Grid.Row="0" Grid.Column="2" Classes="channelValue" Text="{Binding BrushR}" />
+
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="G" Classes="channelLabel" />
+            <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding BrushG}" />
+            <TextBox Grid.Row="1" Grid.Column="2" Classes="channelValue" Text="{Binding BrushG}" />
+
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="B" Classes="channelLabel" />
+            <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding BrushB}" />
+            <TextBox Grid.Row="2" Grid.Column="2" Classes="channelValue" Text="{Binding BrushB}" />
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="A" Classes="channelLabel" />
+            <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding BrushA}" />
+            <TextBox Grid.Row="3" Grid.Column="2" Classes="channelValue" Text="{Binding BrushA}" />
+
+            <Border Grid.Row="4" Grid.ColumnSpan="3"
+                    Height="24"
+                    Margin="0,6"
+                    CornerRadius="2"
+                    BorderBrush="Gray"
+                    BorderThickness="1"
+                    Background="{Binding BrushColor}" />
+
+            <TextBlock Grid.Row="5" Grid.Column="0" Text="Size" Classes="channelLabel" />
+            <Slider Grid.Row="5" Grid.Column="1" Minimum="1" Maximum="256" Value="{Binding BrushSize}" />
+            <TextBox Grid.Row="5" Grid.Column="2" Classes="channelValue" Text="{Binding BrushSize}" />
+        </Grid>
+
+        <!-- Cursor options: intentionally blank -->
+        <Grid Grid.Row="2" IsVisible="{Binding IsCursorSelected}" Height="0" />
+
+        <!-- Crop options: intentionally blank (drag a region; release crops) -->
+        <Grid Grid.Row="2" IsVisible="{Binding IsCropSelected}" Height="0" />
+
+        <!-- Text options: font, size, colour sliders (edit the active swatch),
+             fill/outline swatches (letter-A glyphs), border scale, and the
+             focused annotation's content. -->
+        <Grid Grid.Row="2"
+              Margin="8,8,8,8"
+              ColumnDefinitions="Auto,*,56"
+              RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+              IsVisible="{Binding IsTextSelected}">
+
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Font" Classes="channelLabel" />
+            <ComboBox Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2"
+                      x:Name="FontCombo"
+                      HorizontalAlignment="Stretch"
+                      SelectedItem="{Binding TextFontFamily}" />
+
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="Size" Classes="channelLabel" />
+            <Slider Grid.Row="1" Grid.Column="1" Minimum="8" Maximum="512"
+                    Value="{Binding TextFontSizePx}" />
+            <TextBox Grid.Row="1" Grid.Column="2" Classes="channelValue" Text="{Binding TextFontSizePx}" />
+
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="R" Classes="channelLabel" />
+            <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding TextSliderR}" />
+            <TextBox Grid.Row="2" Grid.Column="2" Classes="channelValue" Text="{Binding TextSliderR}" />
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="G" Classes="channelLabel" />
+            <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding TextSliderG}" />
+            <TextBox Grid.Row="3" Grid.Column="2" Classes="channelValue" Text="{Binding TextSliderG}" />
+
+            <TextBlock Grid.Row="4" Grid.Column="0" Text="B" Classes="channelLabel" />
+            <Slider Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding TextSliderB}" />
+            <TextBox Grid.Row="4" Grid.Column="2" Classes="channelValue" Text="{Binding TextSliderB}" />
+
+            <TextBlock Grid.Row="5" Grid.Column="0" Text="A" Classes="channelLabel" />
+            <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding TextSliderA}" />
+            <TextBox Grid.Row="5" Grid.Column="2" Classes="channelValue" Text="{Binding TextSliderA}" />
+
+            <!-- Fill glyph + swatch -->
+            <StackPanel Grid.Row="6" Grid.ColumnSpan="3" Orientation="Horizontal"
+                        Spacing="4" Margin="0,6,0,0">
+                <ctl:LetterGlyph Width="16" Height="16" VerticalAlignment="Center"
+                               Letter="A" Brush="{DynamicResource ToolIconBrush}" />
+                <Border x:Name="TextFillSwatch"
+                        Width="40" Height="28" CornerRadius="3"
+                        Background="{Binding TextFillBrush}"
+                        BorderBrush="DodgerBlue"
+                        BorderThickness="{Binding IsTextFillSwatchActive, Converter={x:Static v:BoolToThicknessConverter.Instance}}"
+                        Cursor="Hand"
+                        Tapped="OnTextFillSwatchTapped" DoubleTapped="OnTextFillSwatchDoubleTapped" />
+
+                <Separator Width="12" />
+
+                <!-- Outline glyph + swatch -->
+                <ctl:LetterGlyph Width="16" Height="16" VerticalAlignment="Center"
+                               Letter="A" Outline="True" Brush="{DynamicResource ToolIconBrush}" />
+                <Border x:Name="TextOutlineSwatch"
+                        Width="40" Height="28" CornerRadius="3"
+                        Background="{Binding TextOutlineBrush}"
+                        BorderBrush="DodgerBlue"
+                        BorderThickness="{Binding IsTextOutlineSwatchActive, Converter={x:Static v:BoolToThicknessConverter.Instance}}"
+                        Cursor="Hand"
+                        Tapped="OnTextOutlineSwatchTapped" DoubleTapped="OnTextOutlineSwatchDoubleTapped" />
+            </StackPanel>
+
+            <TextBlock Grid.Row="7" Grid.Column="0" Text="Border" Classes="channelLabel" />
+            <Slider Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="1"
+                    Value="{Binding TextOutlineScale}" />
+            <TextBox Grid.Row="7" Grid.Column="2" Classes="channelValue"
+                     Text="{Binding TextOutlineScale}" />
+
+            <!-- Content of the focused annotation -->
+            <TextBox Grid.Row="8" Grid.ColumnSpan="3"
+                     Margin="0,8,0,0" Height="90"
+                     AcceptsReturn="True" TextWrapping="Wrap"
+                     IsVisible="{Binding ActiveAnnotation, Converter={x:Static v:NullToBoolConverter.Instance}}"
+                     Text="{Binding ActiveAnnotation.Text, Mode=TwoWay}" />
+        </Grid>
+
+        <!-- Rectangle options: RGB + alpha sliders editing the active swatch,
+             then the two swatches (fill / border) with icons, then border width. -->
+        <Grid Grid.Row="2"
+              Margin="8,8,8,8"
+              ColumnDefinitions="Auto,*,56"
+              RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+              IsVisible="{Binding IsRectangleSelected}">
+
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="R" Classes="channelLabel" />
+            <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderR}" />
+            <TextBox Grid.Row="0" Grid.Column="2" Classes="channelValue" Text="{Binding SliderR}" />
+
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="G" Classes="channelLabel" />
+            <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderG}" />
+            <TextBox Grid.Row="1" Grid.Column="2" Classes="channelValue" Text="{Binding SliderG}" />
+
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="B" Classes="channelLabel" />
+            <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderB}" />
+            <TextBox Grid.Row="2" Grid.Column="2" Classes="channelValue" Text="{Binding SliderB}" />
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="A" Classes="channelLabel" />
+            <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderA}" />
+            <TextBox Grid.Row="3" Grid.Column="2" Classes="channelValue" Text="{Binding SliderA}" />
+
+            <!-- Swatches: [outline glyph][outline swatch]  [fill glyph][fill swatch].
+                 Click to make active; active gets thicker border. -->
+            <StackPanel Grid.Row="4" Grid.ColumnSpan="3"
+                        Orientation="Horizontal" Spacing="4" Margin="0,6,0,0">
+                <!-- Outline glyph + swatch -->
+                <Path Width="16" Height="16" VerticalAlignment="Center"
+                      Data="M2 2 h12 v12 h-12 Z"
+                      Stroke="{DynamicResource ToolIconBrush}" StrokeThickness="2" Fill="Transparent" />
+                <Border x:Name="BorderSwatch"
+                        Width="40" Height="28" CornerRadius="3"
+                        Background="{Binding RectangleBorderBrush}"
+                        BorderBrush="DodgerBlue"
+                        BorderThickness="{Binding IsBorderSwatchActive, Converter={x:Static v:BoolToThicknessConverter.Instance}}"
+                        Cursor="Hand"
+                        Tapped="OnBorderSwatchTapped" DoubleTapped="OnBorderSwatchDoubleTapped" />
+
+                <Separator Width="12" />
+
+                <!-- Fill glyph + swatch -->
+                <Path Width="16" Height="16" VerticalAlignment="Center"
+                      Data="M2 2 h12 v12 h-12 Z"
+                      Fill="{DynamicResource ToolIconBrush}" />
+                <Border x:Name="FillSwatch"
+                        Width="40" Height="28" CornerRadius="3"
+                        Background="{Binding RectangleFillBrush}"
+                        BorderBrush="DodgerBlue"
+                        BorderThickness="{Binding IsFillSwatchActive, Converter={x:Static v:BoolToThicknessConverter.Instance}}"
+                        Cursor="Hand"
+                        Tapped="OnFillSwatchTapped" DoubleTapped="OnFillSwatchDoubleTapped" />
+            </StackPanel>
+            <TextBlock Grid.Row="5" Grid.Column="0" Text="Border" Classes="channelLabel" />
+            <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding RectangleBorderScale}" />
+            <TextBox Grid.Row="5" Grid.Column="2" Classes="channelValue" Text="{Binding RectangleBorderScale}" />
+
+            <CheckBox Grid.Row="6" Grid.ColumnSpan="3" Content="Invert (hole)"
+                      IsChecked="{Binding RectangleInvert}" Margin="0,4,0,0" />
+        </Grid>
+
+        <!-- Oval options: identical to the rectangle's (shared colour state —
+             both shape tools draw with the same fill/border colours). -->
+        <Grid Grid.Row="2"
+              Margin="8,8,8,8"
+              ColumnDefinitions="Auto,*,56"
+              RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+              IsVisible="{Binding IsOvalSelected}">
+
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="R" Classes="channelLabel" />
+            <Slider Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderR}" />
+            <TextBox Grid.Row="0" Grid.Column="2" Classes="channelValue" Text="{Binding SliderR}" />
+
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="G" Classes="channelLabel" />
+            <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderG}" />
+            <TextBox Grid.Row="1" Grid.Column="2" Classes="channelValue" Text="{Binding SliderG}" />
+
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="B" Classes="channelLabel" />
+            <Slider Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderB}" />
+            <TextBox Grid.Row="2" Grid.Column="2" Classes="channelValue" Text="{Binding SliderB}" />
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="A" Classes="channelLabel" />
+            <Slider Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="255" Value="{Binding SliderA}" />
+            <TextBox Grid.Row="3" Grid.Column="2" Classes="channelValue" Text="{Binding SliderA}" />
+
+            <!-- Swatches: same bindings as the rectangle's (shared colours). -->
+            <StackPanel Grid.Row="4" Grid.ColumnSpan="3"
+                        Orientation="Horizontal" Spacing="4" Margin="0,6,0,0">
+                <Ellipse Width="16" Height="16" VerticalAlignment="Center"
+                         Stroke="{DynamicResource ToolIconBrush}" StrokeThickness="2" Fill="Transparent" />
+                <Border Width="40" Height="28" CornerRadius="3"
+                        Background="{Binding RectangleBorderBrush}"
+                        BorderBrush="DodgerBlue"
+                        BorderThickness="{Binding IsBorderSwatchActive, Converter={x:Static v:BoolToThicknessConverter.Instance}}"
+                        Cursor="Hand"
+                        Tapped="OnBorderSwatchTapped" DoubleTapped="OnBorderSwatchDoubleTapped" />
+
+                <Separator Width="12" />
+
+                <Ellipse Width="16" Height="16" VerticalAlignment="Center"
+                         Fill="{DynamicResource ToolIconBrush}" />
+                <Border Width="40" Height="28" CornerRadius="3"
+                        Background="{Binding RectangleFillBrush}"
+                        BorderBrush="DodgerBlue"
+                        BorderThickness="{Binding IsFillSwatchActive, Converter={x:Static v:BoolToThicknessConverter.Instance}}"
+                        Cursor="Hand"
+                        Tapped="OnFillSwatchTapped" DoubleTapped="OnFillSwatchDoubleTapped" />
+            </StackPanel>
+            <TextBlock Grid.Row="5" Grid.Column="0" Text="Border" Classes="channelLabel" />
+            <Slider Grid.Row="5" Grid.Column="1" Minimum="0" Maximum="1" Value="{Binding RectangleBorderScale}" />
+            <TextBox Grid.Row="5" Grid.Column="2" Classes="channelValue" Text="{Binding RectangleBorderScale}" />
+
+            <CheckBox Grid.Row="6" Grid.ColumnSpan="3" Content="Invert (hole)"
+                      IsChecked="{Binding RectangleInvert}" Margin="0,4,0,0" />
+        </Grid>
+    </Grid>
+</UserControl>

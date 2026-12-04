@@ -1,5 +1,6 @@
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia;
+using Image_Generator.ViewModels.Documents;
 
 namespace Image_Generator.ViewModels;
 
@@ -14,5 +15,12 @@ public static class ToolboxAccess
         Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
         && desktop.MainWindow?.DataContext is MainWindowViewModel mvm
             ? mvm.Toolbox
+            : null;
+
+    /// <summary>The focused image document (the Apply buttons' target).</summary>
+    public static ImageDocumentViewModel? ActiveDocument =>
+        Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop
+        && desktop.MainWindow?.DataContext is MainWindowViewModel mvm
+            ? mvm.ActiveDocument
             : null;
 }

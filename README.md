@@ -5,6 +5,12 @@ image generation to be *easy*: I just wanted to pick a model and set it as the
 default, perhaps twiddle a few settings and hit Generate. No forms full of
 JSON settings and unknown parameter, no wrestling with API docs.
 
+It's an **AI-generation-first** app: everything centres on getting images out
+of the models with minimum fuss. Editing is deliberately limited — once an
+image is generated there's a compact toolbox for the usual touch-ups
+(annotating, cropping, colour effects, meme-making), but it isn't trying to
+be a paint program (see [Editing, kept in its place](#-editing-kept-in-its-place)).
+
 **NOTE:** this is a tool I built for myself. It's just made for how *I* like to
 work, and it's not aiming to be a product. But if you have an
 [OpenRouter](https://openrouter.ai) account, it makes generating AI images
@@ -70,8 +76,7 @@ filename prefix and an output folder, and the whole history is written out),
 **Remove** to discard it, **Copy Prompt**, and **Copy Image** to put the image
 itself on the clipboard.
 
-### 💰 Costs at a glance
-The status bar keeps track of your session: remaining **account balance** on
+### 💰 Costs at a glanceThe status bar keeps track of your session: remaining **account balance** on
 the left, **open windows** in the centre, and **total spent this session** on
 the right (image generations, prompt building, and image→prompt analysis all
 count). The session total resets each time the app loads, so you always know
@@ -84,6 +89,18 @@ click will cost**, based on what that model and parameter combination has
 unknown*; after that, every real cost reported by the API folds into a running
 average (the previous estimate and the latest cost weighted evenly), and the
 averages are remembered between sessions in your local config.
+
+### ✏️ Editing, kept in its place
+
+Generation is the point; editing is deliberately modest. A compact toolbox
+covers the touch-ups generated images usually need — annotation (paintbrush,
+shapes, lines/arrows, text), cropping, an eraser, stamps, flood fill, and
+quick effects (blur, sharpen, brightness/contrast, saturation, greyscale/sepia,
+quantize, pixellate, edge detect). Draw an effect locally inside a size
+circle, preview it on the whole image, then commit with **Apply to Image** —
+everything goes through undo. The right-click canvas menu adds rotate, flip,
+negative, and resize (×4 / ×2 / ÷2 / ÷4, clamped to 3000×2000). For anything
+more, **Copy Image** hands the picture to a real editor.
 
 ## Getting started
 
@@ -110,6 +127,11 @@ anywhere except OpenRouter.
 - [OpenRouter](https://openrouter.ai/) — one API, dozens of image models
 - [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet) — MVVM
   plumbing
+- [Noto Emoji](https://github.com/googlefonts/noto-emoji) — the sticker/stamp
+  images bundled under `Image Generator/stamps/` are taken from or derived
+  from Google's Noto Emoji artwork (Apache License 2.0; the font itself is
+  SIL Open Font License 1.1). The licence texts ship alongside the stamps
+  (`stamps/LICENSE-NotoEmoji-*.txt`).
 
 ## A note on scope
 

@@ -8,6 +8,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
 using Image_Generator.Tools;
 using Image_Generator.ViewModels;
@@ -28,6 +29,29 @@ public partial class ImageDocumentView : UserControl
     /// <summary>In-place editor for the annotation being typed into.</summary>
     private readonly TextBox _editor = new();
 
+    /// <summary>Dotted "brush size" cursor shown over the canvas while a
+    /// size-using tool is selected (diameter = the tool's Size, image px).</summary>
+    private readonly Avalonia.Controls.Shapes.Ellipse _sizeCursor = new()
+    {
+        Stroke = Brushes.Gray,
+        StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 4, 3 },
+        StrokeThickness = 1,
+        Fill = null,
+        IsHitTestVisible = false,
+        IsVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Top
+    };
+
+    /// <summary>Tools whose working size the dotted cursor previews.</summary>
+    private static readonly ToolboxTool[] SizeCursorTools =
+    {
+        ToolboxTool.PaintBrush, ToolboxTool.Eraser, ToolboxTool.Line,
+        ToolboxTool.Arrow, ToolboxTool.Stamp, ToolboxTool.Blur,
+        ToolboxTool.Sharpen, ToolboxTool.BrightnessContrast, ToolboxTool.Saturation,
+        ToolboxTool.Grayscale, ToolboxTool.Quantize, ToolboxTool.Pixelate
+    };
+
     /// <summary>Display scale the editor is currently laid out at.</summary>
     private double _editorScale = 1;
 
@@ -39,19 +63,46 @@ public partial class ImageDocumentView : UserControl
     /// DIFFERENT view-model than the document — subscribe to it, not the doc.</summary>
     private System.ComponentModel.PropertyChangedEventHandler? _toolboxStyleHandler;
 
+    /// <summary>Commits pending shapes/lines when the selected tool changes.</summary>
+    private System.ComponentModel.PropertyChangedEventHandler? _toolboxToolHandler;
+
     // Pending shape (drawn rectangle/oval awaiting bake) interaction state.
     private bool _pendingDragging;
     private bool _pendingResizing;
+    private bool _pendingRotating;
     private Point _pendingPointerStart;   // display px, border-relative
     private Rect _pendingStartBounds;     // image px
+    private double _pendingStartRotation; // degrees
+
+    // Pending polyline vertex index being dragged (-1 = none).
+    private int _polyGrabIndex = -1;
+
+    // Pending line (drawn line/arrow awaiting bake) interaction state.
+    private enum PendingLineGrab { None, StartHandle, EndHandle, Body }
+    private PendingLineGrab _lineGrab;
+    private Point _linePointerStart;      // display px, border-relative
+    private Point _lineStartBounds;       // image px
+    private Point _lineEndBounds;         // image px
 
     public ImageDocumentView()
     {
         InitializeComponent();
 
         CanvasBorder.PointerPressed += OnCanvasPointerPressed;
+        // Whitespace around the image (CanvasHost but not the border) is
+        // also a "click elsewhere" — it crystallises pending edits.
+        CanvasHost.PointerPressed += OnHostWhitespacePressed;
         CanvasBorder.PointerMoved += OnCanvasPointerMoved;
         CanvasBorder.PointerReleased += OnCanvasPointerReleased;
+        // Wheel over the canvas nudges the selected tool's main dial.
+        CanvasBorder.PointerWheelChanged += OnCanvasPointerWheel;
+
+        // Dotted size cursor tracks the pointer while it is over the canvas
+        // (moved updates come from OnCanvasPointerMoved's head; a second
+        // PointerMoved handler would be skipped once that one marks the
+        // event handled).
+        CanvasBorder.PointerEntered += OnSizeCursorOverCanvas;
+        CanvasBorder.PointerExited += (_, _) => _sizeCursor.IsVisible = false;
 
         // Overlay sits above the canvas (added last = topmost); the in-place
         // editor sits above the overlay so it can type over everything.
@@ -97,6 +148,10 @@ public partial class ImageDocumentView : UserControl
         };
         CanvasHost.Children.Add(_editor);
 
+        // Dotted size cursor: topmost, never hit-tested; shown/positioned by
+        // the canvas pointer handlers below.
+        CanvasHost.Children.Add(_sizeCursor);
+
         DataContextChanged += (_, _) => BindDocument();
     }
 
@@ -117,8 +172,14 @@ public partial class ImageDocumentView : UserControl
         vm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(ImageDocumentViewModel.CurrentImageBitmap))
+            {
                 _overlay.InvalidateMeasure();
 
+                // Keep the effect sliders' dynamic maxima in step with the
+                // image (blur ≤ smaller side, pixelate ≤ width).
+                if (Toolbox is { } tb && vm.CurrentImageBitmap is { } bmp)
+                    tb.UpdateImageSize(bmp.PixelSize.Width, bmp.PixelSize.Height);
+            }
         };
         vm.SelectedAnnotationChanged += a =>
         {
@@ -165,17 +226,60 @@ public partial class ImageDocumentView : UserControl
         {
             _toolboxStyleHandler = (_, e) =>
             {
+                if (DataContext is not ImageDocumentViewModel vm)
+                    return;
+
                 if (e.PropertyName is nameof(ToolboxViewModel.RectangleFillColor)
                     or nameof(ToolboxViewModel.RectangleBorderColor)
                     or nameof(ToolboxViewModel.RectangleBorderScale)
-                    or nameof(ToolboxViewModel.RectangleInvert))
+                    or nameof(ToolboxViewModel.RectangleInvert)
+                    or nameof(ToolboxViewModel.RectangleCornerRadius))
                 {
-                    if (DataContext is ImageDocumentViewModel vm && vm.HasPendingShape)
+                    if (vm.HasPendingShape)
                         vm.UpdatePendingShapeStyle(tb.RectangleFillColor, tb.RectangleBorderColor,
-                            tb.RectangleBorderScale, tb.RectangleInvert);
+                            tb.RectangleBorderScale, tb.RectangleInvert, tb.RectangleCornerRadius);
+                }
+
+                if (e.PropertyName is nameof(ToolboxViewModel.BrushR)
+                    or nameof(ToolboxViewModel.BrushG)
+                    or nameof(ToolboxViewModel.BrushB)
+                    or nameof(ToolboxViewModel.BrushA)
+                    or nameof(ToolboxViewModel.BrushSize)
+                    or nameof(ToolboxViewModel.ArrowHeadLength)
+                    or nameof(ToolboxViewModel.ArrowHeadAngle)
+                    or nameof(ToolboxViewModel.ArrowHeadFilled)
+                    or nameof(ToolboxViewModel.ArrowBothHeads))
+                {
+                    if (vm.HasPendingLine)
+                        vm.UpdatePendingLineStyle(tb.BrushColorValue, tb.StrokeWidth,
+                            tb.ArrowHeadLength, tb.ArrowHeadAngle, tb.ArrowHeadFilled,
+                            tb.ArrowBothHeads);
+                    if (vm.HasPendingPolyline)
+                        vm.UpdatePendingPolylineStyle(tb.BrushColorValue, tb.StrokeWidth);
                 }
             };
             tb.PropertyChanged += _toolboxStyleHandler;
+        }
+
+        // Tool switch: commit (bake) any pending shape or line — the user
+        // chose a different tool, so the drawn geometry becomes pixels.
+        if (_toolboxToolHandler is null && Toolbox is { } tb2)
+        {
+            _toolboxToolHandler = (_, e) =>
+            {
+                if (e.PropertyName is not nameof(ToolboxViewModel.SelectedTool))
+                    return;
+                if (DataContext is ImageDocumentViewModel vm)
+                {
+                    vm.CommitPendingShape();
+                    vm.CommitPendingLine();
+                    vm.CommitPendingPolyline();
+                }
+                // The new tool may not be a size tool — hide until the next
+                // pointer move confirms one is.
+                _sizeCursor.IsVisible = false;
+            };
+            tb2.PropertyChanged += _toolboxToolHandler;
         }
 
         // Re-measure whenever the slot changes (MDI window moved/resized),
@@ -196,6 +300,11 @@ public partial class ImageDocumentView : UserControl
         {
             tb.PropertyChanged -= _toolboxStyleHandler;
             _toolboxStyleHandler = null;
+        }
+        if (_toolboxToolHandler is not null && Toolbox is { } tb3)
+        {
+            tb3.PropertyChanged -= _toolboxToolHandler;
+            _toolboxToolHandler = null;
         }
         base.OnDetachedFromVisualTree(e);
     }
@@ -232,6 +341,42 @@ public partial class ImageDocumentView : UserControl
             ? mvm.Toolbox
             : null;
 
+    /// <summary>
+    /// Clicks that land on the canvas host but OUTSIDE the image border
+    /// (checkerboard / padding) never reach the border's handlers, so the
+    /// "click elsewhere crystallises the pending edit" rule needs its own
+    /// hook here. Bubbled child clicks (already handled) are ignored.
+    /// </summary>
+    private void OnHostWhitespacePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Handled || DataContext is not ImageDocumentViewModel vm)
+            return;
+        var committed = false;
+        if (vm.HasPendingLine) { vm.CommitPendingLine(); committed = true; }
+        if (vm.HasPendingShape) { vm.CommitPendingShape(); committed = true; }
+        if (vm.HasPendingPolyline) { vm.CommitPendingPolyline(); committed = true; }
+        if (committed)
+            e.Handled = true;
+    }
+
+    /// <summary>
+    /// Mouse wheel over the canvas adjusts the selected tool's primary dial
+    /// (size / border / tolerance / scale) — the toolbox maps the tool to
+    /// the property. Crop and the plain cursor have nothing to adjust.
+    /// </summary>
+    private void OnCanvasPointerWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (Toolbox is not { } toolbox)
+            return;
+        if (toolbox.SelectedTool is ToolboxTool.Cursor or ToolboxTool.Crop)
+            return;
+        toolbox.AdjustByWheel(e.Delta.Y > 0 ? 1 : -1);
+        // The dial just changed — re-size the circle under the pointer.
+        if (sender is Border border)
+            UpdateSizeCursor(border, e.GetCurrentPoint(border).Position);
+        e.Handled = true;
+    }
+
     private void OnCanvasPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (DataContext is not ImageDocumentViewModel vm || vm.CurrentImageBitmap is not { } bmp)
@@ -243,14 +388,59 @@ public partial class ImageDocumentView : UserControl
         var border = (Border)sender!;
         var point = e.GetCurrentPoint(border);
 
-        // Only the LEFT button drives strokes/interactions: a right-click
-        // opens the context menu — it must not start a rubber rectangle
-        // (which then lingers after the menu item is selected).
+        // A right-click ENDS a pending polyline (the classic polygon
+        // commit), and otherwise opens the context menu — it must not start
+        // a rubber rectangle (which would linger after the menu closes).
         if (!point.Properties.IsLeftButtonPressed)
+        {
+            if (point.Properties.IsRightButtonPressed && vm.HasPendingPolyline)
+            {
+                vm.CommitPendingPolyline();
+                e.Handled = true;
+            }
             return;
+        }
 
         var pos = point.Position;
         var imgPos = MapToImagePixels(pos, border.Bounds.Size, bmp.PixelSize);
+
+        // Line tool in polyline mode: click points to append, drag existing
+        // points to move, click near the FIRST point or right-click to end.
+        if (toolbox.SelectedTool == ToolboxTool.Line && toolbox.LineIsPolyline)
+        {
+            if (imgPos is not { } pt)
+                return;
+
+            if (!vm.HasPendingPolyline)
+            {
+                vm.BeginPendingPolyline(pt, toolbox.BrushColorValue, toolbox.StrokeWidth,
+                    toolbox.LineClosePolygon, vm.PrepareToolEdit());
+            }
+            else if (_polyGrabIndex >= 0 || TryGrabPolylinePoint(vm, border, pos, e))
+            {
+                // drag already started, or started now
+            }
+            else if (vm.PendingPolylinePoints.Count >= 2 && NearFirstPolylinePoint(vm, border, pos))
+            {
+                vm.CommitPendingPolyline();
+            }
+            else
+            {
+                vm.AddPendingPolylinePoint(pt);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        // A pending line intercepts the click: drag an end handle to reshape,
+        // drag the body to move, or click anywhere else to bake it.
+        if (vm.HasPendingLine)
+        {
+            if (TryBeginPendingLineInteraction(vm, border, pos, e))
+                return;
+            vm.CommitPendingLine();
+            // fall through: this click continues with normal tool handling.
+        }
 
         // A pending shape intercepts the click: drag inside it, resize via
         // its handle, or click anywhere else to bake it into the image.
@@ -260,6 +450,25 @@ public partial class ImageDocumentView : UserControl
                 return;
             vm.CommitPendingShape();
             // fall through: this click continues with normal tool handling.
+        }
+
+        // Stamp tool: place the selected stamp as a pending shape (drag/resize
+        // then bake on click elsewhere — same flow as rect/oval).
+        if (toolbox.SelectedTool == ToolboxTool.Stamp)
+        {
+            if (imgPos is not { } at || toolbox.SelectedStampPath is not { } path)
+                return;
+            var stamp = GetOrLoadStamp(path);
+            if (stamp is null)
+                return;
+            var baseImage = vm.PrepareToolEdit();
+            var w = Math.Max(8, toolbox.StampSize);
+            var h = w * stamp.PixelSize.Height / Math.Max(1, stamp.PixelSize.Width);
+            var bounds = new Rect(at.X - w / 2, at.Y - h / 2, w, h);
+            vm.BeginPendingStamp(bounds, stamp, baseImage);
+            ToolboxViewModel.RegisterStampUse(path);
+            e.Handled = true;
+            return;
         }
 
         // Text tool: place a new annotation at the click and start editing.
@@ -306,17 +515,56 @@ public partial class ImageDocumentView : UserControl
         ImageDocumentViewModel vm, Border border, Point pos, PointerPressedEventArgs e)
     {
         var dispRect = DisplayRect(vm.PendingShapeBounds, border.Bounds.Size, vm.CurrentImageBitmap!.PixelSize);
-        // Handle is a fixed-size display-pixel square at the bottom-right.
+        // Drag hit area: the rotated rectangle's bounding box, so a stamp
+        // poking out beyond the axis-aligned rect still grabs as a drag.
+        var dragRect = dispRect;
+        if (vm.PendingShapeRotation is { } rot && Math.Abs(rot % 180) > 0.01)
+        {
+            var t = rot * Math.PI / 180.0;
+            var cos = Math.Abs(Math.Cos(t));
+            var sin = Math.Abs(Math.Sin(t));
+            var w = dispRect.Width * cos + dispRect.Height * sin;
+            var h = dispRect.Width * sin + dispRect.Height * cos;
+            dragRect = new Rect(
+                dispRect.X + dispRect.Width / 2 - w / 2,
+                dispRect.Y + dispRect.Height / 2 - h / 2, w, h);
+        }
+        // Handle: display-pixel square centred on the ROTATED bottom-right
+        // corner (handles ride the corners as the shape turns).
+        var rotationMatrix = RotationMatrixFor(dispRect, vm.PendingShapeRotation);
+        var handleSize = PendingShape.HandleSize / DisplayScale(border.Bounds.Size, vm.CurrentImageBitmap!.PixelSize);
+        var br = rotationMatrix.Transform(new Point(dispRect.Right, dispRect.Bottom));
         var handleBox = new Rect(
-            dispRect.Right - PendingShape.HandleSize - 4,
-            dispRect.Bottom - PendingShape.HandleSize - 4,
-            PendingShape.HandleSize + 8, PendingShape.HandleSize + 8);
+            br.X - handleSize / 2 - 4, br.Y - handleSize / 2 - 4,
+            handleSize + 8, handleSize + 8);
 
-        if (handleBox.Contains(pos))
+        // Rotate handle: circle just outside the ROTATED top-right corner,
+        // along the centre→corner diagonal (stamps only).
+        var rotateCentre = default(Point?);
+        if (vm.PendingShapeCanRotate)
+        {
+            var centre = new Point(dispRect.X + dispRect.Width / 2, dispRect.Y + dispRect.Height / 2);
+            var corner = new Point(dispRect.Right, dispRect.Top);
+            var off = corner - centre;
+            var len = Math.Max(1, Math.Sqrt(off.X * off.X + off.Y * off.Y));
+            var dist = len + handleSize * 1.1;
+            rotateCentre = rotationMatrix.Transform(new Point(
+                centre.X + off.X / len * dist, centre.Y + off.Y / len * dist));
+        }
+        var rotateBox = rotateCentre is { } rc
+            ? new Rect(rc.X - handleSize, rc.Y - handleSize, handleSize * 2, handleSize * 2)
+            : new Rect(0, 0, -1, -1);
+
+        if (rotateCentre is { } && rotateBox.Contains(pos))
+        {
+            _pendingRotating = true;
+            _pendingStartRotation = vm.PendingShapeRotation;
+        }
+        else if (handleBox.Contains(pos))
         {
             _pendingResizing = true;
         }
-        else if (dispRect.Contains(pos))
+        else if (dragRect.Contains(pos))
         {
             _pendingDragging = true;
         }
@@ -333,8 +581,7 @@ public partial class ImageDocumentView : UserControl
     }
 
     /// <summary>Converts an image-pixel rect to display space (letterbox math).</summary>
-    private static Rect DisplayRect(Rect r, Size borderSize, PixelSize imageSize)
-    {
+    private static Rect DisplayRect(Rect r, Size borderSize, PixelSize imageSize)    {
         var (sx, sy) = (borderSize.Width / imageSize.Width,
                         borderSize.Height / imageSize.Height);
         var scale = Math.Min(sx, sy);
@@ -348,6 +595,139 @@ public partial class ImageDocumentView : UserControl
     /// <summary>Display px per image px for the canvas (letterbox scale).</summary>
     private static double DisplayScale(Size borderSize, PixelSize imageSize) =>
         Math.Min(borderSize.Width / imageSize.Width, borderSize.Height / imageSize.Height);
+
+    /// <summary>Converts an image-pixel point to display space (letterbox math).</summary>
+    private static Point DisplayPoint(Point p, Size borderSize, PixelSize imageSize)
+    {
+        var scale = DisplayScale(borderSize, imageSize);
+        var offX = (borderSize.Width - imageSize.Width * scale) / 2.0;
+        var offY = (borderSize.Height - imageSize.Height * scale) / 2.0;
+        return new Point(p.X * scale + offX, p.Y * scale + offY);
+    }
+
+    /// <summary>
+    /// Matrix rotating a display-space rect about its centre by the given
+    /// degrees — the view-side twin of PendingShape.RotationMatrix.
+    /// </summary>
+    private static Matrix RotationMatrixFor(Rect rect, double degrees)
+    {
+        var t = degrees * Math.PI / 180.0;
+        var cos = Math.Cos(t);
+        var sin = Math.Sin(t);
+        var cx = rect.X + rect.Width / 2;
+        var cy = rect.Y + rect.Height / 2;
+        return new Matrix(
+            cos, sin, -sin, cos,
+            cx - cos * cx + sin * cy,
+            cy - sin * cx - cos * cy);
+    }
+
+    /// <summary>True when the press is within grab distance of the pending
+    /// polyline's FIRST vertex (the click-to-close gesture).</summary>
+    private bool NearFirstPolylinePoint(ImageDocumentViewModel vm, Border border, Point pos)
+    {
+        if (vm.CurrentImageBitmap is not { } bmp || vm.PendingPolylinePoints.Count == 0)
+            return false;
+        var first = DisplayPoint(vm.PendingPolylinePoints[0], border.Bounds.Size, bmp.PixelSize);
+        var pad = PendingShape.HandleSize + 8;
+        return new Rect(first.X - pad, first.Y - pad, pad * 2, pad * 2).Contains(pos);
+    }
+
+    /// <summary>Begins a vertex drag when the press lands near an existing
+    /// pending-polyline vertex (nearest wins). True when grabbed.</summary>
+    private bool TryGrabPolylinePoint(
+        ImageDocumentViewModel vm, Border border, Point pos, PointerPressedEventArgs e)
+    {
+        if (vm.CurrentImageBitmap is not { } bmp)
+            return false;
+        var pad = PendingShape.HandleSize + 8;
+        var best = -1;
+        var bestDist = double.MaxValue;
+        var pts = vm.PendingPolylinePoints;
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var d = DisplayPoint(pts[i], border.Bounds.Size, bmp.PixelSize);
+            var dist = Math.Sqrt((d.X - pos.X) * (d.X - pos.X) + (d.Y - pos.Y) * (d.Y - pos.Y));
+            if (dist < pad && dist < bestDist)
+            {
+                bestDist = dist;
+                best = i;
+            }
+        }
+        if (best < 0)
+            return false;
+        _polyGrabIndex = best;
+        e.Pointer.Capture(border);
+        e.Handled = true;
+        return true;
+    }
+
+    /// <summary>
+    /// Begins a pending-line interaction: grabbing an end handle reshapes the
+    /// line, grabbing the body moves it whole; anything else is a click
+    /// elsewhere (caller bakes). Image-pixel hit boxes are padded to a
+    /// display-pixel minimum so handles stay grabbable when zoomed out.
+    /// </summary>
+    private bool TryBeginPendingLineInteraction(
+        ImageDocumentViewModel vm, Border border, Point pos, PointerPressedEventArgs e)
+    {
+        if (vm.CurrentImageBitmap is not { } bmp)
+            return false;
+
+        var scale = DisplayScale(border.Bounds.Size, bmp.PixelSize);
+        var dispStart = DisplayPoint(vm.PendingLineStart, border.Bounds.Size, bmp.PixelSize);
+        var dispEnd = DisplayPoint(vm.PendingLineEnd, border.Bounds.Size, bmp.PixelSize);
+
+        // Display-pixel hit box around each handle (padded, like the shape's).
+        var pad = PendingShape.HandleSize + 8;
+
+        PendingLineGrab grab;
+        if (new Rect(dispStart.X - pad, dispStart.Y - pad, pad * 2, pad * 2).Contains(pos))
+            grab = PendingLineGrab.StartHandle;
+        else if (new Rect(dispEnd.X - pad, dispEnd.Y - pad, pad * 2, pad * 2).Contains(pos))
+            grab = PendingLineGrab.EndHandle;
+        else if (DistanceToSegment(pos, dispStart, dispEnd) <= pad)
+            grab = PendingLineGrab.Body;
+        else
+            return false;
+
+        _lineGrab = grab;
+        _linePointerStart = pos;
+        _lineStartBounds = vm.PendingLineStart;
+        _lineEndBounds = vm.PendingLineEnd;
+        e.Pointer.Capture(border);
+        e.Handled = true;
+        return true;
+    }
+
+    /// <summary>Distance from a point to a segment, in display pixels.</summary>
+    private static double DistanceToSegment(Point p, Point a, Point b)
+    {
+        var dx = b.X - a.X;
+        var dy = b.Y - a.Y;
+        var len2 = dx * dx + dy * dy;
+        if (len2 < 1e-9)
+            return Math.Sqrt((p.X - a.X) * (p.X - a.X) + (p.Y - a.Y) * (p.Y - a.Y));
+        var t = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / len2, 0, 1);
+        var cx = a.X + t * dx;
+        var cy = a.Y + t * dy;
+        return Math.Sqrt((p.X - cx) * (p.X - cx) + (p.Y - cy) * (p.Y - cy));
+    }
+
+    // Stamps: cached decoded bitmaps (paths come from the stamps folder).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Bitmap> StampCache = new();
+
+    private static Bitmap? GetOrLoadStamp(string path)
+    {
+        try
+        {
+            return StampCache.GetOrAdd(path, p => new Bitmap(p));
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Shows the transparent in-place editor over the annotation's box: font
@@ -468,16 +848,130 @@ public partial class ImageDocumentView : UserControl
         _editor.DataContext = null;
     }
 
+    /// <summary>PointerEntered over the canvas: show/refresh the size cursor.</summary>
+    private void OnSizeCursorOverCanvas(object? sender, PointerEventArgs e)
+    {
+        if (sender is Border border)
+            UpdateSizeCursor(border, e.GetCurrentPoint(border).Position);
+    }
+
+    /// <summary>
+    /// Positions the dotted size cursor at the pointer: grey dashed circle,
+    /// diameter = the selected tool's Size in image pixels scaled to display
+    /// (Stamp previews its width). Hidden for non-size tools, no image, or
+    /// pointer outside the canvas.
+    /// </summary>
+    private void UpdateSizeCursor(Border border, Point pos)
+    {
+        if (Toolbox is not { } tb
+            || DataContext is not ImageDocumentViewModel vm
+            || vm.CurrentImageBitmap is not { } bmp
+            || !SizeCursorTools.Contains(tb.SelectedTool))
+        {
+            _sizeCursor.IsVisible = false;
+            return;
+        }
+
+        // Brush-family tools paint a 2 × radius footprint (StrokeWidth);
+        // region effects use the radius directly (footprint also 2 ×).
+        // Stamp keeps its width semantics.
+        var size = tb.SelectedTool == ToolboxTool.Stamp ? tb.StampSize : tb.StrokeWidth;
+        var d = Math.Max(2, size * DisplayScale(border.Bounds.Size, bmp.PixelSize));
+        _sizeCursor.Width = d;
+        _sizeCursor.Height = d;
+
+        var host = border.TranslatePoint(pos, CanvasHost);
+        if (host is { } p)
+            _sizeCursor.Margin = new Thickness(p.X - d / 2, p.Y - d / 2, 0, 0);
+        _sizeCursor.IsVisible = true;
+    }
+
     private void OnCanvasPointerMoved(object? sender, PointerEventArgs e)
     {
+        // Keep the dotted size cursor under the pointer in every branch.
+        if (sender is Border moveBorder)
+            UpdateSizeCursor(moveBorder, e.GetCurrentPoint(moveBorder).Position);
+
         if (DataContext is not ImageDocumentViewModel vm)
             return;
 
-        // Pending shape drag/resize (runs before stroke routing).
-        if (_pendingDragging || _pendingResizing)
+        // Pending polyline vertex drag.
+        if (_polyGrabIndex >= 0)
         {
             var host = (Border)sender!;
             var p = e.GetCurrentPoint(host).Position;
+            var scale = DisplayScale(host.Bounds.Size, vm.CurrentImageBitmap!.PixelSize);
+            var img = (p - new Point(0, 0)) / scale; // display offset from canvas origin
+            var offX = (host.Bounds.Size.Width - vm.CurrentImageBitmap.PixelSize.Width * scale) / 2.0;
+            var offY = (host.Bounds.Size.Height - vm.CurrentImageBitmap.PixelSize.Height * scale) / 2.0;
+            var ix = Math.Clamp((p.X - offX) / scale, 0, vm.CurrentImageBitmap.PixelSize.Width);
+            var iy = Math.Clamp((p.Y - offY) / scale, 0, vm.CurrentImageBitmap.PixelSize.Height);
+            vm.MovePendingPolylinePoint(_polyGrabIndex, new Point(ix, iy));
+            e.Handled = true;
+            return;
+        }
+
+        // Pending line drag (endpoint or body).
+        if (_lineGrab != PendingLineGrab.None)
+        {
+            var host = (Border)sender!;
+            var p = e.GetCurrentPoint(host).Position;
+            var scale = DisplayScale(host.Bounds.Size, vm.CurrentImageBitmap!.PixelSize);
+            var d = (p - _linePointerStart) / scale;
+
+            var (sx0, sy0, ex0, ey0) = (_lineStartBounds.X, _lineStartBounds.Y,
+                _lineEndBounds.X, _lineEndBounds.Y);
+            var w = vm.CurrentImageBitmap.PixelSize.Width;
+            var h = vm.CurrentImageBitmap.PixelSize.Height;
+
+            switch (_lineGrab)
+            {
+                case PendingLineGrab.StartHandle:
+                    vm.MovePendingLinePoints(
+                        new Point(Math.Clamp(sx0 + d.X, 0, w), Math.Clamp(sy0 + d.Y, 0, h)), null);
+                    break;
+                case PendingLineGrab.EndHandle:
+                    vm.MovePendingLinePoints(null,
+                        new Point(Math.Clamp(ex0 + d.X, 0, w), Math.Clamp(ey0 + d.Y, 0, h)));
+                    break;
+                case PendingLineGrab.Body:
+                    // Both endpoints move together (clamped inside the image
+                    // by shifting as much of the delta as fits).
+                    var shiftX = d.X;
+                    var shiftY = d.Y;
+                    if (sx0 + shiftX < 0 || ex0 + shiftX < 0) shiftX = -Math.Min(sx0, ex0);
+                    if (sx0 + shiftX > w || ex0 + shiftX > w) shiftX = w - Math.Max(sx0, ex0);
+                    if (sy0 + shiftY < 0 || ey0 + shiftY < 0) shiftY = -Math.Min(sy0, ey0);
+                    if (sy0 + shiftY > h || ey0 + shiftY > h) shiftY = h - Math.Max(sy0, ey0);
+                    vm.MovePendingLinePoints(
+                        new Point(sx0 + shiftX, sy0 + shiftY),
+                        new Point(ex0 + shiftX, ey0 + shiftY));
+                    break;
+            }
+            e.Handled = true;
+            return;
+        }
+
+        // Pending shape drag/rotate/resize (runs before stroke routing).
+        if (_pendingDragging || _pendingResizing || _pendingRotating)
+        {
+            var host = (Border)sender!;
+            var p = e.GetCurrentPoint(host).Position;
+
+            if (_pendingRotating)
+            {
+                // Angle from the shape's display centre to the pointer,
+                // delta from the gesture start, applied to the start angle.
+                var dispRect = DisplayRect(vm.PendingShapeBounds, host.Bounds.Size, vm.CurrentImageBitmap!.PixelSize);
+                var centre = new Point(dispRect.X + dispRect.Width / 2, dispRect.Y + dispRect.Height / 2);
+                var a0 = Math.Atan2(_pendingPointerStart.Y - centre.Y, _pendingPointerStart.X - centre.X);
+                var a1 = Math.Atan2(p.Y - centre.Y, p.X - centre.X);
+                var delta = (a1 - a0) * 180.0 / Math.PI;
+                vm.RotatePendingShape(Math.Round(_pendingStartRotation + delta, 1));
+                e.Handled = true;
+                return;
+            }
+
             var scale = DisplayScale(host.Bounds.Size, vm.CurrentImageBitmap!.PixelSize);
             var d = (p - _pendingPointerStart) / scale;
 
@@ -515,12 +1009,33 @@ public partial class ImageDocumentView : UserControl
 
     private void OnCanvasPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        // Pending shape drag/resize ends here — the shape STAYS pending
-        // (it bakes on the next click elsewhere).
-        if (_pendingDragging || _pendingResizing)
+        // Pending polyline vertex drag ends here — the polyline STAYS
+        // pending (it commits on right-click or a click near its first point).
+        if (_polyGrabIndex >= 0)
+        {
+            _polyGrabIndex = -1;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            return;
+        }
+
+        // Pending line drag ends here — the line STAYS pending (it bakes on
+        // the next click elsewhere).
+        if (_lineGrab != PendingLineGrab.None)
+        {
+            _lineGrab = PendingLineGrab.None;
+            e.Pointer.Capture(null);
+            e.Handled = true;
+            return;
+        }
+
+        // Pending shape drag/rotate/resize ends here — the shape STAYS
+        // pending (it bakes on the next click elsewhere).
+        if (_pendingDragging || _pendingResizing || _pendingRotating)
         {
             _pendingDragging = false;
             _pendingResizing = false;
+            _pendingRotating = false;
             e.Pointer.Capture(null);
             e.Handled = true;
             return;
@@ -532,14 +1047,59 @@ public partial class ImageDocumentView : UserControl
         e.Pointer.Capture(null);
         _router.Release();
 
-        // The rubber drag may have handed over to a pending shape; tell it
-        // the display scale so hairlines render at true display thickness.
-        if (DataContext is ImageDocumentViewModel vm2 && vm2.HasPendingShape &&
-            vm2.CurrentImageBitmap is { } pbmp && sender is Border b2)
+        // The rubber drag may have handed over to a pending shape or line;
+        // tell it the display scale so hairlines render at display thickness.
+        if (DataContext is ImageDocumentViewModel vm2 && vm2.CurrentImageBitmap is { } pbmp
+            && sender is Border b2)
         {
-            vm2.SetPendingShapeDisplayScale(DisplayScale(b2.Bounds.Size, pbmp.PixelSize));
+            var displayScale = DisplayScale(b2.Bounds.Size, pbmp.PixelSize);
+            if (vm2.HasPendingShape)
+                vm2.SetPendingShapeDisplayScale(displayScale);
+            if (vm2.HasPendingLine)
+                vm2.SetPendingLineDisplayScale(displayScale);
+            if (vm2.HasPendingPolyline)
+                vm2.SetPendingPolylineDisplayScale(displayScale);
         }
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// Applies a whole-image transform (rotate/flip) through the standard
+    /// undo plumbing: snapshot pushed, transformed result committed.
+    /// </summary>
+    private void OnTransformClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string action })
+            return;
+        if (DataContext is not ImageDocumentViewModel vm || vm.CurrentImageBitmap is null)
+            return;
+
+        var op = action switch
+        {
+            "Rotate90" => (Func<Avalonia.Media.Imaging.Bitmap, Avalonia.Media.Imaging.Bitmap>)(b => Utils.PixelOps.ApplyRotate(b, 90)),
+            "Rotate270" => b => Utils.PixelOps.ApplyRotate(b, -90),
+            "Rotate180" => b => Utils.PixelOps.ApplyRotate(b, 180),
+            "FlipH" => b => Utils.PixelOps.ApplyFlip(b, horizontal: true),
+            "FlipV" => b => Utils.PixelOps.ApplyFlip(b, horizontal: false),
+            "Negative" => Utils.PixelOps.ApplyNegative,
+            "ResizeX4" => b => Utils.PixelOps.ApplyScale(b, 4),
+            "ResizeX2" => b => Utils.PixelOps.ApplyScale(b, 2),
+            "ResizeHalf" => b => Utils.PixelOps.ApplyScale(b, 0.5),
+            "ResizeQuarter" => b => Utils.PixelOps.ApplyScale(b, 0.25),
+            _ => null
+        };
+        if (op is null)
+            return;
+
+        var baseImage = vm.PrepareToolEdit();
+        try
+        {
+            vm.CommitPaintedImage(op(baseImage));
+        }
+        finally
+        {
+            baseImage.Dispose();
+        }
     }
 
     private async void OnHistoryMenuClick(object? sender, RoutedEventArgs e)

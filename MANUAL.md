@@ -3,6 +3,13 @@
 Everything the app can do, and how to drive it. Screens are described
 left-to-right, top-to-bottom, the way you'd meet them using the program.
 
+This is an **AI-generation-first** app: its purpose is getting images out of
+OpenRouter's models with as little friction as possible. Once an image is
+generated, editing is deliberately limited — a compact toolbox for the common
+touch-ups (annotating, cropping, colour effects, meme-making) rather than a
+full paint program. For serious editing, copy the image out to a proper
+editor; the right-click **Copy Image** command is there for exactly that.
+
 ---
 
 ## Contents
@@ -19,7 +26,8 @@ left-to-right, top-to-bottom, the way you'd meet them using the program.
 10. [Saving and loading images](#10-saving-and-loading-images)
 11. [The status bar](#11-the-status-bar)
 12. [Keyboard shortcuts](#12-keyboard-shortcuts)
-13. [Troubleshooting](#13-troubleshooting)
+13. [Editing images (the toolbox)](#13-editing-images-the-toolbox)
+14. [Troubleshooting](#14-troubleshooting)
 
 ---
 
@@ -170,6 +178,11 @@ when the text gets long.
 | Menu item | What it does |
 |---|---|
 | **Copy Image** | Copies the displayed image to the system clipboard as a bitmap, ready to paste into other apps. Greyed out when no image is loaded. |
+| **Negative** | Inverts the colours of the whole image. |
+| **Convert to SVG** | Asks a model to vectorise the current image (opens the result in a viewer). |
+| **Rotate** | Rotates the whole image 90° clockwise, 90° counter-clockwise, or 180°. |
+| **Flip** | Mirrors the whole image horizontally or vertically. |
+| **Resize** | Scales the whole image: **×4**, **×2** (bigger), **÷2**, **÷4** (smaller), per axis. Upscales are clamped to a maximum of 3000×2000 — the factor is reduced until *both* axes fit, so the aspect ratio is preserved; downscales stop at 1×1. Resizing goes through the undo history like any edit. |
 
 Image clipboard support depends on the platform — it works natively on Windows
 and macOS; on Linux it depends on your desktop's clipboard backend.
@@ -470,7 +483,63 @@ The strip along the bottom of the main window:
 
 ---
 
-## 13. Troubleshooting
+## 13. Editing images (the toolbox)
+
+Generation is the star here, so editing is deliberately modest — but the
+toolbox on the right of the main window covers the touch-ups that generated
+images usually need: annotating, cropping, and a set of quick effects. Pick a
+tool (the icon strip at the top of the toolbox); the bottom half shows that
+tool's options.
+
+### The tools
+
+| Tool | What it does |
+|---|---|
+| **Cursor** | No tool — clicking just selects/deselects text annotations. |
+| **Paintbrush** | Drag to paint in the panel's RGBA colour, at the Size given. |
+| **Rectangle / Oval** | Drag out the shape. Fill and border colours (click a swatch to edit it), border thickness, corner radius (rectangle), and an *Invert* option that turns the shape into a hole/frame. |
+| **Crop** | Drag a region; releasing crops the image to it. |
+| **Text** | Click to place a text box and type. Font, size, fill/outline colours, and outline width are in the panel. |
+| **Line / Arrow** | Drag to draw. *Line* has a polyline mode: click points, drag them, right-click (or click the first point) to finish, optionally closing a filled polygon. *Arrow* has adjustable, optional filled and double heads. |
+| **Fill** (paint bucket) | Click floods the connected region under the cursor with the brush colour, within the tolerance you set. |
+| **Eraser** | Drag to erase to transparent. *By colour* mode erases the clicked colour's connected region (a magic-wand erase) using the tolerance slider. |
+| **Stamp** | Click places the selected stamp/sticker (pick from theme folders; recent stamps get their own folder). Drag/resize the placed stamp, then click elsewhere to bake it. |
+| **Text/shape commit** | Drawn shapes, lines and stamps stay *pending* (movable, resizable) until you click elsewhere, switch tools, or right-click (polylines) — then they're baked into the image. |
+
+### Effect tools: preview, draw, apply
+
+The colour-and-tone tools share one pattern:
+
+- **Blur, Sharpen, Brightness/Contrast, Saturation, Greyscale (or Sepia),
+  Quantize, Pixellate** each have a **Size** slider (the radius the tool
+  affects around your cursor) and an **Apply to Image** button.
+- With the **Preview** box ticked (one shared switch shown in every effect
+  panel), selecting the tool and moving its sliders shows the effect live on
+  the *whole image*; **Apply to Image** commits it through the undo history.
+- With Preview off, the canvas stays untouched — you *draw* the effect:
+  click/drag on the image and the effect appears only inside the Size circle
+  under your cursor (each pixel is affected at most once per stroke, so
+  re-tracing never doubles up). Release to commit the painted area.
+- **Edge Detect** is preview + Apply-to-Image only (sensitivity, edge
+  brightness and an invert switch).
+
+### Mouse wheel
+
+With a tool selected, **scrolling the mouse wheel over the canvas** nudges
+that tool's main dial: size for most tools, border thickness for
+rectangle/oval, font size for text, tolerance for the paint bucket, and
+sensitivity for edge detect. Scroll up = bigger, down = smaller; the panel's
+slider follows.
+
+### Undo
+
+Every committed edit (draws, effects, crop, rotate/flip/negative, resize)
+pushes onto the window's undo history — Edit → Undo/Redo steps back and
+forward, up to the depth set in Preferences.
+
+---
+
+## 14. Troubleshooting
 
 **"OpenRouter API key is required"** — you haven't set a key. Image →
 Preferences → paste your key from openrouter.ai/keys.

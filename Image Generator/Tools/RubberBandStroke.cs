@@ -13,8 +13,8 @@ namespace Image_Generator.Tools;
 /// </summary>
 public abstract class RubberBandStroke : ImageStroke
 {
-    private readonly Point _anchor;
-    private Point _current;
+    protected readonly Point _anchor;
+    protected Point _current;
     private readonly Pen _rubberPen;
     private readonly Pen _haloPen;
     private bool _ended;
@@ -70,8 +70,8 @@ public abstract class RubberBandStroke : ImageStroke
     /// <summary>Renders the dashed rubber-band outline. Avalonia 12 exposes no
     /// XOR/invert blend mode, so the dashes are drawn as a dark halo line
     /// under a light line — visible on bright as well as dark backgrounds.
-    /// </summary>
-    private void DrawRubberBand(DrawingContext ctx)
+    /// Subclasses may override (line/arrow draw the line itself).</summary>
+    protected virtual void DrawRubberBand(DrawingContext ctx)
     {
         var rect = MakeRect(_anchor, _current);
         ctx.DrawRectangle(null, _haloPen, rect);

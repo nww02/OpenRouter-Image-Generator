@@ -120,7 +120,23 @@
                 <Border.ContextMenu>
                     <ContextMenu>
                         <MenuItem Header="Copy Image" Click="OnCanvasContextMenuClick" Tag="CopyImage" IsEnabled="{Binding HasCurrentImage}" />
+                        <MenuItem Header="Negative" Click="OnTransformClick" Tag="Negative" IsEnabled="{Binding HasCurrentImage}" />
                         <MenuItem Header="Convert to SVG" Click="OnCanvasContextMenuClick" Tag="ToSvg" IsEnabled="{Binding HasCurrentImage}" />
+                        <MenuItem Header="Rotate" IsEnabled="{Binding HasCurrentImage}">
+                            <MenuItem Header="90° CW" Click="OnTransformClick" Tag="Rotate90" />
+                            <MenuItem Header="90° CCW" Click="OnTransformClick" Tag="Rotate270" />
+                            <MenuItem Header="180°" Click="OnTransformClick" Tag="Rotate180" />
+                        </MenuItem>
+                        <MenuItem Header="Flip" IsEnabled="{Binding HasCurrentImage}">
+                            <MenuItem Header="Horizontal" Click="OnTransformClick" Tag="FlipH" />
+                            <MenuItem Header="Vertical" Click="OnTransformClick" Tag="FlipV" />
+                        </MenuItem>
+                        <MenuItem Header="Resize" IsEnabled="{Binding HasCurrentImage}">
+                            <MenuItem Header="×4" Click="OnTransformClick" Tag="ResizeX4" />
+                            <MenuItem Header="×2" Click="OnTransformClick" Tag="ResizeX2" />
+                            <MenuItem Header="÷2" Click="OnTransformClick" Tag="ResizeHalf" />
+                            <MenuItem Header="÷4" Click="OnTransformClick" Tag="ResizeQuarter" />
+                        </MenuItem>
                     </ContextMenu>
                 </Border.ContextMenu>
                 <!-- Stretch="Uniform" scales the image proportionally to fit the canvas -->

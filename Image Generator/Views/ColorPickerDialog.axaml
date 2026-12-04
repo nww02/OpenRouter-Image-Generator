@@ -2,12 +2,25 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Image_Generator.Views.ColorPickerDialog"
         Title="Pick Colour"
-        Width="340" Height="420"
+        Width="360" Height="440"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
 
-    <StackPanel Margin="12" Spacing="12">
-        <ColorPicker x:Name="Picker" HorizontalAlignment="Stretch" />
+    <!-- The picker is shown INLINE (spectrum + component sliders), not behind
+         the ColorPicker control's dropdown: the same controls the flyout
+         hosts, laid out directly. All two-way bind the shared Color. -->
+    <StackPanel Margin="12" Spacing="10">
+        <ColorSpectrum x:Name="Spectrum" Height="220"
+                       HorizontalAlignment="Stretch" />
+        <ColorSlider x:Name="HueSlider" ColorComponent="Component1"
+                     Color="{Binding #Spectrum.Color}" HorizontalAlignment="Stretch" />
+        <ColorSlider x:Name="AlphaSlider" ColorComponent="Alpha"
+                     Color="{Binding #Spectrum.Color}" HorizontalAlignment="Stretch" />
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBox x:Name="HexBox" Width="140" />
+            <Border Width="48" Height="28" CornerRadius="3" BorderBrush="Gray" BorderThickness="1"
+                    x:Name="Swatch" />
+        </StackPanel>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
             <Button Content="OK" MinWidth="88" Click="OnOkClick" />
             <Button Content="Cancel" MinWidth="88" Click="OnCancelClick" />

@@ -86,10 +86,28 @@ public partial class ImageDocumentViewModel : Document
 
     /// <summary>This image's undo stack (see UndoHistory for the model).
     /// Depth comes from Preferences (1-100, default 10) at creation time.</summary>
-    public UndoHistory Undo { get; } = new(10);
+    public UndoHistory Undo { get; private set; } = new(10);
+
+    /// <summary>
+    /// Stamp variant: places a bitmap (from the stamp picker) as a pending
+    /// shape; the pending flow (drag/resize/bake) is identical.
+    /// </summary>
+    public void BeginPendingStamp(Rect bounds, Bitmap stamp, Bitmap baseImage)
+    {
+        _pendingShape?.Dispose();
+        _pendingShape = new Tools.PendingShape(this, baseImage, Tools.ShapeKind.Stamp,
+            bounds, Avalonia.Media.Colors.Transparent, Avalonia.Media.Colors.Transparent, 0, false,
+            cornerRadius: 0, stamp);
+        _pendingShape.RenderPreview();
+        PendingShapeChanged?.Invoke();
+    }
 
     /// <summary>Applies a new undo depth (from Preferences) to this window.</summary>
-    public void SetUndoLimit(int slots) => Undo.SetMaxSlots(slots);
+    public void SetUndoLimit(int slots)
+    {
+        _undoDepth = slots;
+        Undo.SetMaxSlots(slots);
+    }
 
     /// <summary>
     /// The working (most recently edited) state: pixels + text stack. Shown
@@ -111,7 +129,10 @@ public partial class ImageDocumentViewModel : Document
     {
         if (!Undo.CanUndo)
             return;
+        CancelEffectPreview();
         DiscardPendingShape();
+        DiscardPendingLine();
+        DiscardPendingPolyline();
         CloseTextGesture(commit: true);
         Undo.Undo();
         ApplyState(Undo.Displayed(_workingState!));
@@ -123,7 +144,10 @@ public partial class ImageDocumentViewModel : Document
     {
         if (!Undo.CanRedo)
             return;
+        CancelEffectPreview();
         DiscardPendingShape();
+        DiscardPendingLine();
+        DiscardPendingPolyline();
         CloseTextGesture(commit: true);
         Undo.Redo();
         ApplyState(Undo.Displayed(_workingState!));
@@ -132,16 +156,67 @@ public partial class ImageDocumentViewModel : Document
 
     /// <summary>
     /// Displays an undo state: pixels into the display, annotations into the
-    /// live stack. Used by undo/redo only.
+    /// live stack. Used by undo/redo only. The title follows the restored
+    /// size (e.g. stepping back past a Resize).
     /// </summary>
     private void ApplyState(ImageState state)
     {
         CurrentImageBitmap = state.Image;
         ReplaceAnnotations(state.Texts);
+        UpdateTitle();
     }
 
     /// <summary>
-    /// Resets the undo stack for a fresh image (loaded / generated / restored).
+    /// The undo depth new records get (Preferences; default 10).
+    /// </summary>
+    private int _undoDepth = 10;
+
+    /// <summary>
+    /// Creates a history record that OWNS its image: a fresh undo stack and
+    /// the decoded image as its working state. The image lives in the
+    /// record; the document merely references the selected one.
+    /// </summary>
+    private GenerationRecordViewModel CreateRecord(GenerationRecord record)
+    {
+        var vm = new GenerationRecordViewModel(record);
+        var image = ImageUtils.BytesToBitmap(record.ImageData)!;
+        vm.Stack = new UndoHistory(_undoDepth);
+        vm.Working = new ImageState(image, ImageState.EmptyTexts);
+        History.Add(vm);
+        return vm;
+    }
+
+    /// <summary>
+    /// Makes the record the one being edited: the document's undo stack and
+    /// working state become THE RECORD's (they are the same objects — no
+    /// copying), the display shows the record's working image, and its
+    /// annotation stack is restored.
+    /// </summary>
+    private void InstallRecordState(GenerationRecordViewModel record)
+    {
+        // An un-applied effect preview belongs to the OUTGOING image — its
+        // snapshot must not survive the switch, or the next slider tick or
+        // Apply would paste the old image into the new record.
+        CancelEffectPreview();
+
+        CurrentRecord = record;
+        Undo = record.Stack;
+        _workingState = record.Working;
+        ApplyState(record.Working);
+        NotifyUndoStateChanged();
+    }
+
+    /// <summary>Keeps the selected record's Working pointing at the document's
+    /// working state (they are the same image; commits replace the object).</summary>
+    private void SyncWorkingToRecord()
+    {
+        if (CurrentRecord is { } rec && !ReferenceEquals(rec.Working, _workingState))
+            rec.Working = _workingState!;
+    }
+
+    /// <summary>
+    /// Resets the document to a BLANK state (no records left): empty stack,
+    /// no working image, no annotations.
     /// The stack is left empty — the first tool edit pushes the pre-edit state
     /// itself, which avoids duplicating the image (see UndoHistory).
     /// The text stack is cleared: history records hold flattened generations,
@@ -155,7 +230,10 @@ public partial class ImageDocumentViewModel : Document
             ? null
             : new ImageState(CurrentImageBitmap, ImageState.EmptyTexts);
         DiscardPendingShape();
-        Undo.Reset();
+        DiscardPendingLine();
+        DiscardPendingPolyline();
+        CancelEffectPreview();
+        Undo = new UndoHistory(_undoDepth);
         Annotations.Clear();
         ClearAnnotationSelection();
         NotifyUndoStateChanged();
@@ -180,6 +258,7 @@ public partial class ImageDocumentViewModel : Document
     /// </summary>
     public Bitmap PrepareToolEdit()
     {
+        CancelEffectPreview();
         CloseTextGesture(commit: true);
 
         // Phase 1: if the user is viewing an old state, adopt it.
@@ -188,6 +267,7 @@ public partial class ImageDocumentViewModel : Document
         {
             _workingState!.Image.Dispose();
             _workingState = adopted;
+            SyncWorkingToRecord();
         }
 
         // Phase 2: snapshot the pre-edit state (bitmap clone — the working
@@ -211,6 +291,71 @@ public partial class ImageDocumentViewModel : Document
         CurrentImageBitmap = preview;
     }
 
+    // ------------------------------------------------- live effect preview
+
+    // Slider-driven whole-image effects (brightness/contrast, saturation)
+    // preview continuously: this snapshot of the working image is what the
+    // preview re-renders from. Apply commits it; anything else cancels.
+    private Bitmap? _effectPreviewBase;
+    private Func<Bitmap, Bitmap>? _effectPreviewOp;
+
+    /// <summary>A slider effect preview is showing (not yet committed).</summary>
+    public bool HasEffectPreview => _effectPreviewBase is not null;
+
+    /// <summary>
+    /// Shows/updates the live preview of a whole-image effect. The first
+    /// call snapshots the working image; later calls re-render from it.
+    /// </summary>
+    public void SetEffectPreviewOp(Func<Bitmap, Bitmap> op)
+    {
+        if (_workingState?.Image is not { } img)
+            return;
+        if (_effectPreviewBase is null)
+            _effectPreviewBase = ImageUtils.CloneBitmap(img);
+        _effectPreviewOp = op;
+        try
+        {
+            SetDisplayImage(op(_effectPreviewBase));
+        }
+        catch
+        {
+            // Bad op (e.g. mid-drag nonsense value): keep the last preview.
+        }
+    }
+
+    /// <summary>
+    /// Commits the previewed effect: the last preview becomes the working
+    /// image through the normal undo plumbing. No-op without a preview.
+    /// </summary>
+    public void CommitEffectPreview(Func<Bitmap, Bitmap>? op = null)
+    {
+        if (_effectPreviewBase is null)
+            return;
+        if (op is not null)
+            _effectPreviewOp = op;
+        var result = _effectPreviewOp!(_effectPreviewBase);
+        _effectPreviewOp = null;
+        var snap = _effectPreviewBase;
+        _effectPreviewBase = null;
+        CommitPaintedImage(result);
+        snap.Dispose();
+    }
+
+    /// <summary>
+    /// Discards the preview (without committing) and restores the working
+    /// image to the display.
+    /// </summary>
+    public void CancelEffectPreview()
+    {
+        if (_effectPreviewBase is null)
+            return;
+        var snap = _effectPreviewBase;
+        _effectPreviewBase = null;
+        _effectPreviewOp = null;
+        RestoreWorkingImageDisplay();
+        snap.Dispose();
+    }
+
     /// <summary>
     /// Re-displays the untouched working image after a cancelled stroke. Must
     /// be called before the stroke disposes its preview canvases — the last
@@ -231,6 +376,19 @@ public partial class ImageDocumentViewModel : Document
         _workingState = new ImageState(painted, CaptureAnnotations());
         CurrentImageBitmap = painted;
         IsDirty = true;
+
+        // The image lives in the history record: update its stored bytes,
+        // dimensions and thumbnail (flattened — text is composited for the
+        // history display; the live text stack stays on the canvas).
+        if (CurrentRecord is { } rec)
+        {
+            var flat = ImageUtils.CompositeAnnotations(painted, Annotations);
+            var png = ImageUtils.BitmapToPngBytes(flat);
+            flat.Dispose();
+            if (png is not null)
+                rec.UpdateImage(png, painted.PixelSize.Width, painted.PixelSize.Height);
+        }
+        SyncWorkingToRecord();
         UpdateTitle();
         NotifyUndoStateChanged();
     }
@@ -243,9 +401,9 @@ public partial class ImageDocumentViewModel : Document
     public byte[]? CurrentImagePngBytes() =>
         _workingState?.Image is not { } bmp
             ? null
-            // A pending (unbaked) shape lives only on the display preview —
-            // export what the user sees.
-            : ImageUtils.BitmapToPngBytes(HasPendingShape
+            // A pending (unbaked) shape or line lives only on the display
+            // preview — export what the user sees.
+            : ImageUtils.BitmapToPngBytes(HasPendingShape || HasPendingLine || HasPendingPolyline
                 ? CurrentImageBitmap!
                 : ImageUtils.CompositeAnnotations(bmp, Annotations));
 
@@ -540,6 +698,15 @@ public partial class ImageDocumentViewModel : Document
     /// <summary>The pending shape's bounds, in image pixels.</summary>
     public Rect PendingShapeBounds => _pendingShape?.Bounds ?? default;
 
+    /// <summary>The pending stamp's rotation, in degrees.</summary>
+    public double PendingShapeRotation => _pendingShape?.RotationAngle ?? 0;
+
+    /// <summary>Whether the pending shape offers a rotate handle (stamps).</summary>
+    public bool PendingShapeCanRotate => _pendingShape is { Kind: Tools.ShapeKind.Stamp };
+
+    /// <summary>Rotates the pending stamp (degrees).</summary>
+    public void RotatePendingShape(double angleDegrees) => _pendingShape?.SetRotation(angleDegrees);
+
     /// <summary>Raised when the pending shape is created, moved or baked.</summary>
     public event Action? PendingShapeChanged;
 
@@ -550,10 +717,10 @@ public partial class ImageDocumentViewModel : Document
     /// </summary>
     public void BeginPendingShape(Tools.ShapeKind kind, Rect bounds,
         Avalonia.Media.Color fill, Avalonia.Media.Color border, double borderScale,
-        bool invert, Bitmap baseImage)
+        bool invert, double cornerRadius, Bitmap baseImage)
     {
         _pendingShape?.Dispose();
-        _pendingShape = new Tools.PendingShape(this, baseImage, kind, bounds, fill, border, borderScale, invert);
+        _pendingShape = new Tools.PendingShape(this, baseImage, kind, bounds, fill, border, borderScale, invert, cornerRadius);
         _pendingShape.RenderPreview();
         PendingShapeChanged?.Invoke();
     }
@@ -565,8 +732,9 @@ public partial class ImageDocumentViewModel : Document
     /// <summary>Live style changes from the toolbox sliders (RGBA, border
     /// scale, invert) apply to the pending shape immediately.</summary>
     public void UpdatePendingShapeStyle(
-        Avalonia.Media.Color fill, Avalonia.Media.Color border, double borderScale, bool invert) =>
-        _pendingShape?.SetStyle(fill, border, borderScale, invert);
+        Avalonia.Media.Color fill, Avalonia.Media.Color border, double borderScale, bool invert,
+        double cornerRadius) =>
+        _pendingShape?.SetStyle(fill, border, borderScale, invert, cornerRadius);
 
     /// <summary>Moves/resizes the pending shape (image-pixel bounds).</summary>
     public void MovePendingShape(Rect newBounds)
@@ -600,6 +768,119 @@ public partial class ImageDocumentViewModel : Document
         _pendingShape = null;
         shape.Dispose();
         PendingShapeChanged?.Invoke();
+    }
+
+    // ---------------------------------------------------- pending line/arrow
+
+    private Tools.PendingLine? _pendingLine;
+
+    /// <summary>A drawn line/arrow awaits baking (dotted overlay + end handles).</summary>
+    public bool HasPendingLine => _pendingLine is not null;
+
+    /// <summary>The pending line's start point, in image pixels.</summary>
+    public Point PendingLineStart => _pendingLine?.Start ?? default;
+
+    /// <summary>The pending line's end point, in image pixels.</summary>
+    public Point PendingLineEnd => _pendingLine?.End ?? default;
+
+    /// <summary>
+    /// Takes ownership of the pre-edit image from a finished line/arrow
+    /// stroke and shows it as pending (endpoints draggable, colour/width
+    /// restyled live) until the user bakes it.
+    /// </summary>
+    public void BeginPendingLine(bool isArrow, Point start, Point end,
+        Avalonia.Media.Color color, double width,
+        double headLength, double headAngleDeg, bool headFilled,
+        bool headBothEnds, Bitmap baseImage)
+    {
+        _pendingLine?.Dispose();
+        _pendingLine = new Tools.PendingLine(this, baseImage, isArrow,
+            start, end, color, width, headLength, headAngleDeg, headFilled, headBothEnds);
+        _pendingLine.RenderPreview();
+    }
+
+    /// <summary>Live style changes from the toolbox (RGBA, size, arrow head).</summary>
+    public void UpdatePendingLineStyle(Avalonia.Media.Color color, double width,
+        double headLength, double headAngleDeg, bool headFilled, bool headBothEnds) =>
+        _pendingLine?.SetStyle(color, width, headLength, headAngleDeg, headFilled, headBothEnds);
+
+    /// <summary>Called once the view is arranged so hairlines render at display thickness.</summary>
+    public void SetPendingLineDisplayScale(double scale) => _pendingLine?.SetDisplayScale(scale);
+
+    /// <summary>Moves the pending line's endpoints (image pixels).</summary>
+    public void MovePendingLinePoints(Point? start, Point? end) => _pendingLine?.MovePoints(start, end);
+
+    /// <summary>Bakes the pending line into the image (click elsewhere / tool switch).</summary>
+    public void CommitPendingLine()
+    {
+        if (_pendingLine is null)
+            return;
+        var line = _pendingLine;
+        _pendingLine = null;
+        line.Bake();
+    }
+
+    /// <summary>Abandons the pending line without baking (undo/redo/new image).</summary>
+    public void DiscardPendingLine()
+    {
+        if (_pendingLine is null)
+            return;
+        var line = _pendingLine;
+        _pendingLine = null;
+        line.Dispose();
+    }
+
+    // ------------------------------------------------- pending polyline
+
+    private Tools.PendingPolyline? _pendingPolyline;
+
+    /// <summary>A polyline/polygon awaits baking (handles at each vertex).</summary>
+    public bool HasPendingPolyline => _pendingPolyline is not null;
+
+    /// <summary>The pending polyline's vertices, in image pixels.</summary>
+    public IReadOnlyList<Point> PendingPolylinePoints =>
+        _pendingPolyline?.Points ?? Array.Empty<Point>();
+
+    /// <summary>Begins a polyline at the first vertex (takes the pre-edit image).</summary>
+    public void BeginPendingPolyline(Point first, Avalonia.Media.Color color,
+        double width, bool closePolygon, Bitmap baseImage)
+    {
+        _pendingPolyline?.Dispose();
+        _pendingPolyline = new Tools.PendingPolyline(this, baseImage, first, color, width, closePolygon);
+        _pendingPolyline.RenderPreview();
+    }
+
+    /// <summary>Live restyle of the pending polyline (colour/width sliders).</summary>
+    public void UpdatePendingPolylineStyle(Avalonia.Media.Color color, double width) =>
+        _pendingPolyline?.SetStyle(color, width);
+
+    /// <summary>Appends a vertex to the pending polyline.</summary>
+    public void AddPendingPolylinePoint(Point p) => _pendingPolyline?.AddPoint(p);
+
+    /// <summary>Moves a pending polyline vertex.</summary>
+    public void MovePendingPolylinePoint(int index, Point p) => _pendingPolyline?.MovePoint(index, p);
+
+    /// <summary>Called once the view is arranged so hairlines render at display thickness.</summary>
+    public void SetPendingPolylineDisplayScale(double scale) => _pendingPolyline?.SetDisplayScale(scale);
+
+    /// <summary>Bakes the polyline into the image.</summary>
+    public void CommitPendingPolyline()
+    {
+        if (_pendingPolyline is null)
+            return;
+        var poly = _pendingPolyline;
+        _pendingPolyline = null;
+        poly.Bake();
+    }
+
+    /// <summary>Abandons the pending polyline without baking.</summary>
+    public void DiscardPendingPolyline()
+    {
+        if (_pendingPolyline is null)
+            return;
+        var poly = _pendingPolyline;
+        _pendingPolyline = null;
+        poly.Dispose();
     }
 
     #endregion
@@ -673,25 +954,24 @@ public partial class ImageDocumentViewModel : Document
 
     /// <summary>
     /// Recomputes the inherited Document.Title shown in the MDI titlebar.
-    /// Format: first 20 characters of prompt + "…" + (W×H).
-    /// When there is no prompt or no record, shows "(no prompt)".
+    /// Format: first 20 characters of prompt + "…" + (W×H). The size is
+    /// taken from the DISPLAYED bitmap — not the record's stored dimensions —
+    /// so undoing through the history (e.g. past a resize) keeps the title
+    /// in step with what's on the canvas.
+    /// An image with no prompt (or no record) still shows "(no prompt)".
     /// </summary>
     private void UpdateTitle()
     {
-        if (CurrentRecord?.Record is { } rec)
-        {
-            var prompt = rec.Prompt;
-            var promptPart = string.IsNullOrEmpty(prompt)
-                ? "(no prompt)"
-                : prompt.Length > 20
-                    ? prompt[..20] + "…"
-                    : prompt;
-            Title = $"{promptPart} ({rec.Width}×{rec.Height})";
-        }
-        else
+        var prompt = CurrentRecord?.Record?.Prompt;
+        if (string.IsNullOrEmpty(prompt))
         {
             Title = "(no prompt)";
+            return;
         }
+        var promptPart = prompt.Length > 20 ? prompt[..20] + "…" : prompt;
+        Title = CurrentImageBitmap is { } bmp
+            ? $"{promptPart} ({bmp.PixelSize.Width}×{bmp.PixelSize.Height})"
+            : promptPart;
     }
 
     public ImageDocumentViewModel(
@@ -751,14 +1031,10 @@ public partial class ImageDocumentViewModel : Document
             Parameters = parameters ?? new Dictionary<string, string?>()
         };
 
-        var recordVm = new GenerationRecordViewModel(record);
-        History.Add(recordVm);
-
-        CurrentRecord = recordVm;
+        var recordVm = CreateRecord(record);
         CurrentPrompt = prompt ?? string.Empty;
-        CurrentImageBitmap = ImageUtils.BytesToBitmap(imageData);
+        InstallRecordState(recordVm);
         IsDirty = false;
-        ResetUndoState();
 
         // Adopt the sidecar's model (if any) as this window's model, and
         // queue its saved parameters. The ModelParameters collection is
@@ -821,15 +1097,22 @@ public partial class ImageDocumentViewModel : Document
     [RelayCommand]
     private void RestoreRecord(GenerationRecordViewModel record)
     {
-        CurrentRecord = record;
         CurrentPrompt = record.Record.Prompt;
-        CurrentImageBitmap = ImageUtils.BytesToBitmap(record.Record.ImageData);
+
+        // Crystallise any pending edit into the OUTGOING image first — the
+        // pending geometry belongs to the record being edited, not the one
+        // we're switching to.
+        CommitPendingShape();
+        CommitPendingLine();
+        CommitPendingPolyline();
+
+        // The record owns its stack + working image; the document just
+        // points at it. Edits continue exactly where that image left off.
+        InstallRecordState(record);
 
         // History entries recorded what they were generated with; restoring
         // also restores those parameter values into the window.
         ApplyParameterValues(record.Record.Parameters);
-
-        ResetUndoState();
 
         foreach (var item in History)
             item.IsSelected = item == record;
@@ -964,14 +1247,10 @@ public partial class ImageDocumentViewModel : Document
                 UpdateCostAverage(costKey, result.Cost.Value);
             }
 
-            var recordVm = new GenerationRecordViewModel(record);
-            History.Add(recordVm);
-
-            CurrentRecord = recordVm;
+            var recordVm = CreateRecord(record);
             CurrentPrompt = record.Prompt;
-            CurrentImageBitmap = ImageUtils.BytesToBitmap(imageBytes);
+            InstallRecordState(recordVm);
             IsDirty = true;
-            ResetUndoState();
             UpdateTitle();
 
             foreach (var item in History)
@@ -1230,6 +1509,9 @@ public partial class ImageDocumentViewModel : Document
     /// </summary>
     public void RemoveRecord(GenerationRecordViewModel recordVm)
     {
+        // Free the record's owned undo bitmaps and working image.
+        recordVm.Stack.Reset();
+        recordVm.Working.Image.Dispose();
         History.Remove(recordVm);
         if (History.Count > 0)
         {
@@ -1576,13 +1858,24 @@ public partial class ImageDocumentViewModel : Document
 }
 
 /// <summary>
-/// Wrapper for a GenerationRecord displayed in the history panel.
+/// Wrapper for a GenerationRecord displayed in the history panel. The
+/// record OWNS the image: its live undo stack and working state live here,
+/// so every image in the history carries its own editable context. The
+/// document simply points at the selected record.
 /// </summary>
 public partial class GenerationRecordViewModel : ObservableObject
 {
     public GenerationRecord Record { get; }
 
-    public Bitmap? Thumbnail { get; }
+    /// <summary>This image's live undo stack (shared with the document while selected).</summary>
+    public UndoHistory Stack { get; set; } = new(10);
+
+    /// <summary>The current (most recently edited) state of this image.</summary>
+    public ImageState Working { get; set; } =
+        new(new Avalonia.Media.Imaging.RenderTargetBitmap(
+            new Avalonia.PixelSize(1, 1), new Avalonia.Vector(96, 96)), ImageState.EmptyTexts);
+
+    public Bitmap? Thumbnail { get; private set; }
 
     [ObservableProperty]
     private bool _isSelected;
@@ -1591,6 +1884,19 @@ public partial class GenerationRecordViewModel : ObservableObject
     {
         Record = record;
         Thumbnail = ImageUtils.CreateThumbnail(record.ImageData, 160);
+    }
+
+    /// <summary>Refreshes the stored image + thumbnail after an edit (the
+    /// history panel always shows the record's current state).</summary>
+    public void UpdateImage(byte[] pngBytes, int width, int height)
+    {
+        Record.ImageData = pngBytes;
+        Record.Width = width;
+        Record.Height = height;
+        Thumbnail?.Dispose();
+        Thumbnail = ImageUtils.CreateThumbnail(pngBytes, 160);
+        OnPropertyChanged(nameof(Thumbnail));
+        OnPropertyChanged(nameof(TooltipText));
     }
 
     /// <summary>

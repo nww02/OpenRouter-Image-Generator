@@ -4,5 +4,8 @@ namespace Image_Generator.Tools;
 public enum ShapeKind
 {
     Rectangle,
-    Oval
+    Oval,
+
+    /// <summary>Stamp: a bitmap placed at click, scaled to its bounds.</summary>
+    Stamp
 }

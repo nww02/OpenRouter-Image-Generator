@@ -18,10 +18,11 @@ public class RectangleStroke : RubberBandStroke
     private readonly Color _border;
     private readonly double _borderScale;
     private readonly bool _invert;
+    private readonly double _cornerRadius;
 
     public RectangleStroke(ImageDocumentViewModel document, Point anchor,
         Color fill, Color border, double borderScale, bool invert,
-        ShapeKind kind = ShapeKind.Rectangle)
+        double cornerRadius = 0, ShapeKind kind = ShapeKind.Rectangle)
         : base(document, anchor, border, 1.5) // thin rubber band, independent of border width
     {
         _kind = kind;
@@ -29,13 +30,15 @@ public class RectangleStroke : RubberBandStroke
         _border = border;
         _borderScale = borderScale;
         _invert = invert;
+        _cornerRadius = cornerRadius;
     }
 
     protected override void OnRubberBandCompleted(Rect rect)
     {
         // Hand over: the pending shape takes ownership of the pre-edit base
         // image and stays visible until the user bakes it (click elsewhere).
-        Document.BeginPendingShape(_kind, rect, _fill, _border, _borderScale, _invert, TakeBase());
+        Document.BeginPendingShape(_kind, rect, _fill, _border, _borderScale, _invert,
+            _cornerRadius, TakeBase());
         DiscardWorkCanvas();
     }
 }
@@ -45,7 +48,7 @@ public class OvalStroke : RectangleStroke
 {
     public OvalStroke(ImageDocumentViewModel document, Point anchor,
         Color fill, Color border, double borderScale, bool invert)
-        : base(document, anchor, fill, border, borderScale, invert, ShapeKind.Oval)
+        : base(document, anchor, fill, border, borderScale, invert, 0, ShapeKind.Oval)
     {
     }
 }

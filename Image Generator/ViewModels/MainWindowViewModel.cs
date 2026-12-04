@@ -61,11 +61,21 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void HandleActiveDocumentChanged(ImageDocumentViewModel? doc)
     {
+        // Re-focus on the SAME window (e.g. clicking its canvas) is not a
+        // document change — don't reset the tool or rewire subscriptions.
+        if (ReferenceEquals(_undoSubscribedDoc, doc))
+            return;
+
         if (_undoSubscribedDoc is not null)
             _undoSubscribedDoc.UndoStateChanged -= OnActiveDocumentUndoStateChanged;
 
         ActiveDocument = doc;
         _undoSubscribedDoc = doc;
+
+        // A different pane was brought to the front: drop any active tool
+        // (and its pending edits — the doc's tool-switch commit handles the
+        // OLD document) so clicks start from the cursor.
+        Toolbox.SelectedTool = ToolboxTool.Cursor;
 
         if (doc is not null)
             doc.UndoStateChanged += OnActiveDocumentUndoStateChanged;

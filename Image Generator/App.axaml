@@ -58,5 +58,9 @@
     <Application.Styles>
         <FluentTheme />
         <DockFluentTheme DensityStyle="Normal" />
+        <!-- The ColorPicker package's control themes (without these the
+             picker renders empty in the dialog). Fluent.xaml is the package's
+             own index (merges all five theme files). -->
+        <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
     </Application.Styles>
 </Application>
